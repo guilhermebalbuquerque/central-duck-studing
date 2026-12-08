@@ -5,3 +5,25 @@ edition.workspace = true
 
 [dependencies]
 shared = { path = "../shared" }
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "macros", "migrate"] }
+tower-http = { version = "0.6", features = ["limit", "trace"] }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+argon2 = { version = "0.5", features = ["std"] }
+rand = "0.8"
+sha2 = "0.10"
+hex = "0.4"
+dotenvy = "0.15"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(windows)'.dependencies]
+sqlx = { version = "0.8", default-features = false, features = ["tls-native-tls"] }
+
+[target.'cfg(not(windows))'.dependencies]
+sqlx = { version = "0.8", default-features = false, features = ["tls-rustls-ring-webpki"] }

@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: central-duck-studing-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: SERVER_HOST
+        value: 0.0.0.0
+      - key: SESSION_TTL_DAYS
+        value: "30"
+      - key: RUST_LOG
+        value: info,server=info

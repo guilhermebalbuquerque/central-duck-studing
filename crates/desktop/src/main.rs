@@ -1,8 +1,1578 @@
-use shared::presets::GradingPreset;
+mod api;
+mod storage;
+mod ui;
 
-fn main() {
-    println!(
-        "central-duck-studing desktop placeholder (default preset: {:?})",
-        GradingPreset::TechnicalContinuadasOnly
-    );
+use std::collections::HashMap;
+
+use iced::widget::{
+    button, column, container, horizontal_rule, horizontal_space, row, text, Space,
+};
+use iced::{Alignment, Element, Length, Size, Task, Theme};
+use shared::dto::{
+    AuthResponse, CreateAssessmentRequest, CreateSemesterRequest, CreateSubjectRequest,
+    CreateTaskRequest, LoginRequest, RegisterRequest, SubjectAssessmentsResponse,
+    SubjectDashboardItem, TodayDashboardResponse, UpdateTaskRequest, UserInfo,
+};
+use shared::grades::SubjectGradeSummary;
+use shared::models::{Assessment, Semester, Task as StudyTask, TaskStatus, DEFAULT_PASSING_GRADE};
+use uuid::Uuid;
+
+use crate::api::{ApiClient, ApiError};
+use crate::ui::{
+    parse_f64_pt, parse_optional_date, parse_optional_due_at, theme, AssessmentKindOption,
+    EffortOption, ParentAssessmentOption, PresetOption, SubjectOption, TaskFilter, TaskKindOption,
+};
+
+fn main() -> iced::Result {
+    iced::application(App::title, App::update, App::view)
+        .theme(App::theme)
+        .window_size(Size::new(1240.0, 820.0))
+        .run_with(App::new)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    RestoringSession,
+    Auth,
+    Main,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthMode {
+    Login,
+    Register,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Today,
+    Subjects,
+    Tasks,
+}
+
+pub struct App {
+    pub(crate) screen: Screen,
+    pub(crate) active_tab: Tab,
+    pub(crate) api: Option<ApiClient>,
+    pub(crate) current_user: Option<UserInfo>,
+
+    pending_requests: usize,
+    pub(crate) busy: bool,
+    pub(crate) busy_message: String,
+    pub(crate) error_message: Option<String>,
+    pub(crate) info_message: Option<String>,
+
+    // Auth form
+    pub(crate) auth_mode: AuthMode,
+    pub(crate) server_url_input: String,
+    pub(crate) email_input: String,
+    pub(crate) password_input: String,
+    pub(crate) display_name_input: String,
+    pub(crate) device_name_input: String,
+    pub(crate) health_status: Option<String>,
+
+    // Loaded domain data
+    pub(crate) today_dashboard: Option<TodayDashboardResponse>,
+    pub(crate) semesters: Vec<Semester>,
+    pub(crate) selected_semester_id: Option<Uuid>,
+    pub(crate) subjects: Vec<SubjectDashboardItem>,
+    pub(crate) opened_subject: Option<SubjectAssessmentsResponse>,
+    pub(crate) assessment_score_inputs: HashMap<Uuid, String>,
+    pub(crate) tasks: Vec<StudyTask>,
+    pub(crate) task_filter: TaskFilter,
+
+    // New semester form
+    pub(crate) new_semester_name: String,
+    pub(crate) new_semester_starts_on: String,
+    pub(crate) new_semester_ends_on: String,
+    pub(crate) new_semester_active: bool,
+
+    // New subject form
+    pub(crate) new_subject_name: String,
+    pub(crate) new_subject_code: String,
+    pub(crate) new_subject_preset: PresetOption,
+    pub(crate) new_subject_passing_grade: String,
+
+    // New assessment form
+    pub(crate) new_assessment_name: String,
+    pub(crate) new_assessment_kind: AssessmentKindOption,
+    pub(crate) new_assessment_parent_id: Option<Uuid>,
+    pub(crate) new_assessment_weight: String,
+    pub(crate) new_assessment_max_score: String,
+    pub(crate) new_assessment_due_date: String,
+    pub(crate) new_assessment_notes: String,
+
+    // New task form
+    pub(crate) new_task_title: String,
+    pub(crate) new_task_description: String,
+    pub(crate) new_task_kind: TaskKindOption,
+    pub(crate) new_task_effort: EffortOption,
+    pub(crate) new_task_due_date: String,
+    pub(crate) new_task_subject_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    // Session & auth
+    SessionRestored(Result<(UserInfo, TodayDashboardResponse), ApiError>),
+    AuthModeChanged(AuthMode),
+    ServerUrlChanged(String),
+    EmailChanged(String),
+    PasswordChanged(String),
+    DisplayNameChanged(String),
+    DeviceNameChanged(String),
+    CheckServerHealth,
+    ServerHealthChecked(Result<(), ApiError>),
+    SubmitAuth,
+    AuthCompleted(Result<AuthResponse, ApiError>),
+    LogoutPressed,
+    LogoutCompleted,
+
+    // Navigation & global actions
+    SelectTab(Tab),
+    RefreshAll,
+    DismissBanner,
+
+    // Loaded data
+    TodayLoaded(Result<TodayDashboardResponse, ApiError>),
+    SemestersLoaded(Result<Vec<Semester>, ApiError>),
+    SubjectsLoaded(Result<Vec<SubjectDashboardItem>, ApiError>),
+    SubjectAssessmentsLoaded(Result<SubjectAssessmentsResponse, ApiError>),
+    TasksLoaded(Result<Vec<StudyTask>, ApiError>),
+
+    // Semesters
+    SelectSemester(Uuid),
+    NewSemesterNameChanged(String),
+    NewSemesterStartsOnChanged(String),
+    NewSemesterEndsOnChanged(String),
+    NewSemesterActiveChanged(bool),
+    CreateSemester,
+    SemesterCreated(Result<Semester, ApiError>),
+
+    // Subjects
+    NewSubjectNameChanged(String),
+    NewSubjectCodeChanged(String),
+    NewSubjectPresetChanged(PresetOption),
+    NewSubjectPassingGradeChanged(String),
+    CreateSubject,
+    SubjectCreated(Result<SubjectDashboardItem, ApiError>),
+    DeleteSubject(Uuid),
+    SubjectDeleted(Uuid, Result<(), ApiError>),
+    OpenSubject(Uuid),
+    CloseSubjectDetail,
+
+    // Assessments
+    AssessmentScoreInputChanged(Uuid, String),
+    SaveAssessmentScore(Uuid),
+    ClearAssessmentScore(Uuid),
+    AssessmentScoreUpdated(Uuid, Option<f64>, Result<SubjectGradeSummary, ApiError>),
+    NewAssessmentNameChanged(String),
+    NewAssessmentKindChanged(AssessmentKindOption),
+    NewAssessmentParentChanged(ParentAssessmentOption),
+    NewAssessmentWeightChanged(String),
+    NewAssessmentMaxScoreChanged(String),
+    NewAssessmentDueDateChanged(String),
+    NewAssessmentNotesChanged(String),
+    CreateAssessment,
+    AssessmentCreated(Result<Assessment, ApiError>),
+    DeleteAssessment(Uuid),
+    AssessmentDeleted(Result<(), ApiError>),
+
+    // Tasks
+    TaskFilterChanged(TaskFilter),
+    NewTaskTitleChanged(String),
+    NewTaskDescriptionChanged(String),
+    NewTaskKindChanged(TaskKindOption),
+    NewTaskEffortChanged(EffortOption),
+    NewTaskDueDateChanged(String),
+    NewTaskSubjectChanged(SubjectOption),
+    CreateTask,
+    TaskCreated(Result<StudyTask, ApiError>),
+    SetTaskStatus(Uuid, TaskStatus),
+    TaskUpdated(Result<StudyTask, ApiError>),
+    DeleteTask(Uuid),
+    TaskDeleted(Result<(), ApiError>),
+}
+
+impl App {
+    fn new() -> (Self, Task<Message>) {
+        let server_url = storage::initial_api_base_url();
+        let device_name = storage::default_device_name();
+
+        let mut app = Self {
+            screen: Screen::Auth,
+            active_tab: Tab::Today,
+            api: None,
+            current_user: None,
+            pending_requests: 0,
+            busy: false,
+            busy_message: String::new(),
+            error_message: None,
+            info_message: None,
+
+            auth_mode: AuthMode::Login,
+            server_url_input: server_url.clone(),
+            email_input: String::new(),
+            password_input: String::new(),
+            display_name_input: String::new(),
+            device_name_input: device_name,
+            health_status: None,
+
+            today_dashboard: None,
+            semesters: Vec::new(),
+            selected_semester_id: None,
+            subjects: Vec::new(),
+            opened_subject: None,
+            assessment_score_inputs: HashMap::new(),
+            tasks: Vec::new(),
+            task_filter: TaskFilter::All,
+
+            new_semester_name: String::new(),
+            new_semester_starts_on: String::new(),
+            new_semester_ends_on: String::new(),
+            new_semester_active: true,
+
+            new_subject_name: String::new(),
+            new_subject_code: String::new(),
+            new_subject_preset: PresetOption::TechnicalWithProject,
+            new_subject_passing_grade: format!("{DEFAULT_PASSING_GRADE:.1}"),
+
+            new_assessment_name: String::new(),
+            new_assessment_kind: AssessmentKindOption::Exam,
+            new_assessment_parent_id: None,
+            new_assessment_weight: "20".to_string(),
+            new_assessment_max_score: "10.0".to_string(),
+            new_assessment_due_date: String::new(),
+            new_assessment_notes: String::new(),
+
+            new_task_title: String::new(),
+            new_task_description: String::new(),
+            new_task_kind: TaskKindOption::Study,
+            new_task_effort: EffortOption(2),
+            new_task_due_date: String::new(),
+            new_task_subject_id: None,
+        };
+
+        match storage::load_session_token() {
+            Ok(Some(token)) => match ApiClient::new(&server_url, Some(token)) {
+                Ok(client) => {
+                    app.screen = Screen::RestoringSession;
+                    app.api = Some(client.clone());
+                    app.begin_requests(
+                        1,
+                        "Conectando ao servidor... pode levar alguns segundos se estiver acordando",
+                    );
+                    let task = Task::perform(
+                        async move {
+                            let user = client.me().await?;
+                            let today = client.get_today().await?;
+                            Ok((user, today))
+                        },
+                        Message::SessionRestored,
+                    );
+                    (app, task)
+                }
+                Err(err) => {
+                    app.error_message = Some(err.to_string());
+                    (app, Task::none())
+                }
+            },
+            Ok(None) => (app, Task::none()),
+            Err(err) => {
+                app.error_message = Some(err);
+                (app, Task::none())
+            }
+        }
+    }
+
+    fn title(&self) -> String {
+        match self.screen {
+            Screen::RestoringSession | Screen::Auth => "Central Duck Studing — Entrar".to_string(),
+            Screen::Main => match self.active_tab {
+                Tab::Today => "Central Duck Studing — Hoje (Foco)".to_string(),
+                Tab::Subjects => "Central Duck Studing — Disciplinas & Notas".to_string(),
+                Tab::Tasks => "Central Duck Studing — Todas as Tarefas".to_string(),
+            },
+        }
+    }
+
+    fn theme(&self) -> Theme {
+        Theme::Dark
+    }
+
+    fn begin_requests(&mut self, count: usize, message: impl Into<String>) {
+        self.pending_requests = self.pending_requests.saturating_add(count);
+        self.busy = self.pending_requests > 0;
+        self.busy_message = message.into();
+    }
+
+    fn finish_request(&mut self) {
+        self.pending_requests = self.pending_requests.saturating_sub(1);
+        self.busy = self.pending_requests > 0;
+        if !self.busy {
+            self.busy_message.clear();
+        }
+    }
+
+    fn clear_session_state(&mut self) {
+        self.api = None;
+        self.current_user = None;
+        self.today_dashboard = None;
+        self.semesters.clear();
+        self.selected_semester_id = None;
+        self.subjects.clear();
+        self.opened_subject = None;
+        self.assessment_score_inputs.clear();
+        self.tasks.clear();
+        self.pending_requests = 0;
+        self.busy = false;
+        self.busy_message.clear();
+        self.password_input.clear();
+        self.screen = Screen::Auth;
+    }
+
+    fn handle_api_error(&mut self, err: ApiError) {
+        if err.is_unauthorized() {
+            let _ = storage::clear_session_token();
+            self.clear_session_state();
+            self.info_message = None;
+            self.error_message = Some(err.to_string());
+        } else {
+            self.error_message = Some(err.to_string());
+        }
+    }
+
+    fn refresh_workspace(&mut self) -> Task<Message> {
+        let Some(client) = self.api.clone() else {
+            return Task::none();
+        };
+
+        let mut tasks = Vec::new();
+
+        let c_today = client.clone();
+        tasks.push(Task::perform(
+            async move { c_today.get_today().await },
+            Message::TodayLoaded,
+        ));
+
+        let c_sem = client.clone();
+        tasks.push(Task::perform(
+            async move { c_sem.list_semesters().await },
+            Message::SemestersLoaded,
+        ));
+
+        let selected_sem = self.selected_semester_id;
+        let c_sub = client.clone();
+        tasks.push(Task::perform(
+            async move { c_sub.list_subjects(selected_sem).await },
+            Message::SubjectsLoaded,
+        ));
+
+        let status_filter = self.task_filter.to_api_status();
+        let c_tasks = client.clone();
+        tasks.push(Task::perform(
+            async move { c_tasks.list_tasks(None, status_filter).await },
+            Message::TasksLoaded,
+        ));
+
+        if let Some(opened) = &self.opened_subject {
+            let sid = opened.subject.id;
+            let c_open = client;
+            tasks.push(Task::perform(
+                async move { c_open.list_subject_assessments(sid).await },
+                Message::SubjectAssessmentsLoaded,
+            ));
+        }
+
+        self.begin_requests(tasks.len(), "Sincronizando dados com o servidor...");
+        Task::batch(tasks)
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::SessionRestored(result) => {
+                self.finish_request();
+                match result {
+                    Ok((user, today)) => {
+                        self.current_user = Some(user);
+                        self.selected_semester_id =
+                            today.active_semester.as_ref().map(|s| s.id);
+                        self.subjects = today.subjects.clone();
+                        self.today_dashboard = Some(today);
+                        self.screen = Screen::Main;
+                        self.error_message = None;
+
+                        let Some(client) = self.api.clone() else {
+                            return Task::none();
+                        };
+                        let status_filter = self.task_filter.to_api_status();
+                        let c_sem = client.clone();
+                        let c_tasks = client;
+                        self.begin_requests(2, "Carregando semestres e tarefas...");
+                        Task::batch([
+                            Task::perform(
+                                async move { c_sem.list_semesters().await },
+                                Message::SemestersLoaded,
+                            ),
+                            Task::perform(
+                                async move { c_tasks.list_tasks(None, status_filter).await },
+                                Message::TasksLoaded,
+                            ),
+                        ])
+                    }
+                    Err(err) => {
+                        self.handle_api_error(err);
+                        self.screen = Screen::Auth;
+                        Task::none()
+                    }
+                }
+            }
+
+            Message::AuthModeChanged(mode) => {
+                self.auth_mode = mode;
+                self.error_message = None;
+                self.info_message = None;
+                Task::none()
+            }
+            Message::ServerUrlChanged(val) => {
+                self.server_url_input = val;
+                self.health_status = None;
+                Task::none()
+            }
+            Message::EmailChanged(val) => {
+                self.email_input = val;
+                Task::none()
+            }
+            Message::PasswordChanged(val) => {
+                self.password_input = val;
+                Task::none()
+            }
+            Message::DisplayNameChanged(val) => {
+                self.display_name_input = val;
+                Task::none()
+            }
+            Message::DeviceNameChanged(val) => {
+                self.device_name_input = val;
+                Task::none()
+            }
+
+            Message::CheckServerHealth => {
+                self.error_message = None;
+                self.info_message = None;
+                self.health_status = None;
+                let client = match ApiClient::new(&self.server_url_input, None) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        self.error_message = Some(err.to_string());
+                        return Task::none();
+                    }
+                };
+                self.begin_requests(
+                    1,
+                    "Conectando ao servidor... pode levar alguns segundos se estiver acordando",
+                );
+                Task::perform(
+                    async move { client.health().await },
+                    Message::ServerHealthChecked,
+                )
+            }
+            Message::ServerHealthChecked(result) => {
+                self.finish_request();
+                match result {
+                    Ok(()) => {
+                        let _ = storage::save_api_base_url(&self.server_url_input);
+                        self.health_status = Some("Servidor online e respondendo!".to_string());
+                    }
+                    Err(err) => {
+                        self.error_message = Some(err.to_string());
+                    }
+                }
+                Task::none()
+            }
+
+            Message::SubmitAuth => {
+                if self.busy {
+                    return Task::none();
+                }
+                self.error_message = None;
+                self.info_message = None;
+
+                let email = self.email_input.trim().to_string();
+                if email.is_empty() || !email.contains('@') {
+                    self.error_message = Some("Informe um endereço de e-mail válido.".to_string());
+                    return Task::none();
+                }
+                if self.auth_mode == AuthMode::Register {
+                    if self.password_input.chars().count() < 10 {
+                        self.error_message =
+                            Some("A senha deve ter pelo menos 10 caracteres.".to_string());
+                        return Task::none();
+                    }
+                } else if self.password_input.is_empty() {
+                    self.error_message = Some("Informe sua senha.".to_string());
+                    return Task::none();
+                }
+
+                let client = match ApiClient::new(&self.server_url_input, None) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        self.error_message = Some(err.to_string());
+                        return Task::none();
+                    }
+                };
+
+                let device_name = {
+                    let trimmed = self.device_name_input.trim();
+                    if trimmed.is_empty() {
+                        storage::default_device_name()
+                    } else {
+                        trimmed.to_string()
+                    }
+                };
+
+                let password = self.password_input.clone();
+                let mode = self.auth_mode;
+                let display_name = {
+                    let trimmed = self.display_name_input.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                };
+
+                self.api = Some(client.clone());
+                self.begin_requests(
+                    1,
+                    "Conectando ao servidor... pode levar alguns segundos se estiver acordando",
+                );
+
+                Task::perform(
+                    async move {
+                        match mode {
+                            AuthMode::Login => {
+                                let req = LoginRequest {
+                                    email,
+                                    password,
+                                    device_name,
+                                };
+                                client.login(&req).await
+                            }
+                            AuthMode::Register => {
+                                let req = RegisterRequest {
+                                    email,
+                                    password,
+                                    display_name,
+                                    device_name,
+                                };
+                                client.register(&req).await
+                            }
+                        }
+                    },
+                    Message::AuthCompleted,
+                )
+            }
+
+            Message::AuthCompleted(result) => {
+                self.finish_request();
+                match result {
+                    Ok(auth) => {
+                        let _ = storage::save_api_base_url(&self.server_url_input);
+                        if let Err(keyring_err) = storage::save_session_token(&auth.token) {
+                            self.error_message = Some(format!(
+                                "Login realizado, mas não foi possível salvar o token no cofre do SO: {keyring_err}"
+                            ));
+                        } else {
+                            self.error_message = None;
+                        }
+
+                        let base_client = match &self.api {
+                            Some(c) => c.with_token(Some(auth.token)),
+                            None => match ApiClient::new(&self.server_url_input, Some(auth.token)) {
+                                Ok(c) => c,
+                                Err(err) => {
+                                    self.error_message = Some(err.to_string());
+                                    return Task::none();
+                                }
+                            },
+                        };
+
+                        self.password_input.clear();
+                        self.api = Some(base_client);
+                        self.current_user = Some(auth.user);
+                        self.screen = Screen::Main;
+                        self.active_tab = Tab::Today;
+                        self.info_message = Some("Sessão iniciada com sucesso.".to_string());
+
+                        self.refresh_workspace()
+                    }
+                    Err(err) => {
+                        self.error_message = Some(err.to_string());
+                        Task::none()
+                    }
+                }
+            }
+
+            Message::LogoutPressed => {
+                let maybe_client = self.api.clone();
+                self.begin_requests(1, "Encerrando sessão...");
+                Task::perform(
+                    async move {
+                        if let Some(client) = maybe_client {
+                            let _ = client.logout().await;
+                        }
+                        let _ = storage::clear_session_token();
+                    },
+                    |_| Message::LogoutCompleted,
+                )
+            }
+
+            Message::LogoutCompleted => {
+                self.clear_session_state();
+                self.error_message = None;
+                self.info_message = Some("Sessão encerrada com segurança.".to_string());
+                Task::none()
+            }
+
+            Message::SelectTab(tab) => {
+                self.active_tab = tab;
+                self.error_message = None;
+                self.info_message = None;
+                if tab != Tab::Subjects {
+                    self.opened_subject = None;
+                }
+                Task::none()
+            }
+
+            Message::RefreshAll => {
+                self.error_message = None;
+                self.info_message = None;
+                self.refresh_workspace()
+            }
+
+            Message::DismissBanner => {
+                self.error_message = None;
+                self.info_message = None;
+                Task::none()
+            }
+
+            Message::TodayLoaded(result) => {
+                self.finish_request();
+                match result {
+                    Ok(today) => {
+                        if self.selected_semester_id.is_none() {
+                            self.selected_semester_id =
+                                today.active_semester.as_ref().map(|s| s.id);
+                        }
+                        self.today_dashboard = Some(today);
+                    }
+                    Err(err) => self.handle_api_error(err),
+                }
+                Task::none()
+            }
+
+            Message::SemestersLoaded(result) => {
+                self.finish_request();
+                match result {
+                    Ok(semesters) => {
+                        let prev_selected = self.selected_semester_id;
+                        let valid_selection = prev_selected
+                            .filter(|id| semesters.iter().any(|s| s.id == *id))
+                            .or_else(|| {
+                                semesters
+                                    .iter()
+                                    .find(|s| s.is_active)
+                                    .or_else(|| semesters.first())
+                                    .map(|s| s.id)
+                            });
+                        self.semesters = semesters;
+                        self.selected_semester_id = valid_selection;
+
+                        if valid_selection != prev_selected {
+                            if let Some(client) = self.api.clone() {
+                                self.begin_requests(1, "Carregando disciplinas...");
+                                return Task::perform(
+                                    async move { client.list_subjects(valid_selection).await },
+                                    Message::SubjectsLoaded,
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => self.handle_api_error(err),
+                }
+                Task::none()
+            }
+
+            Message::SubjectsLoaded(result) => {
+                self.finish_request();
+                match result {
+                    Ok(subjects) => {
+                        self.subjects = subjects;
+                    }
+                    Err(err) => self.handle_api_error(err),
+                }
+                Task::none()
+            }
+
+            Message::SubjectAssessmentsLoaded(result) => {
+                self.finish_request();
+                match result {
+                    Ok(detail) => {
+                        self.assessment_score_inputs.clear();
+                        for a in &detail.assessments {
+                            if let Some(score) = a.score {
+                                self.assessment_score_inputs
+                                    .insert(a.id, format_score_input(score));
+                            }
+                        }
+                        self.new_assessment_parent_id = None;
+                        self.opened_subject = Some(detail);
+                    }
+                    Err(err) => self.handle_api_error(err),
+                }
+                Task::none()
+            }
+
+            Message::TasksLoaded(result) => {
+                self.finish_request();
+                match result {
+                    Ok(tasks) => {
+                        self.tasks = tasks;
+                    }
+                    Err(err) => self.handle_api_error(err),
+                }
+                Task::none()
+            }
+
+            // Semesters
+            Message::SelectSemester(semester_id) => {
+                self.selected_semester_id = Some(semester_id);
+                self.opened_subject = None;
+                self.error_message = None;
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.begin_requests(1, "Carregando disciplinas do semestre...");
+                Task::perform(
+                    async move { client.list_subjects(Some(semester_id)).await },
+                    Message::SubjectsLoaded,
+                )
+            }
+            Message::NewSemesterNameChanged(v) => {
+                self.new_semester_name = v;
+                Task::none()
+            }
+            Message::NewSemesterStartsOnChanged(v) => {
+                self.new_semester_starts_on = v;
+                Task::none()
+            }
+            Message::NewSemesterEndsOnChanged(v) => {
+                self.new_semester_ends_on = v;
+                Task::none()
+            }
+            Message::NewSemesterActiveChanged(v) => {
+                self.new_semester_active = v;
+                Task::none()
+            }
+            Message::CreateSemester => {
+                if self.busy {
+                    return Task::none();
+                }
+                self.error_message = None;
+                self.info_message = None;
+                let name = self.new_semester_name.trim().to_string();
+                if name.is_empty() {
+                    self.error_message = Some("Informe o nome do semestre.".to_string());
+                    return Task::none();
+                }
+                let starts_on = match parse_optional_date(&self.new_semester_starts_on) {
+                    Ok(d) => d,
+                    Err(msg) => {
+                        self.error_message = Some(format!("Data de início: {msg}"));
+                        return Task::none();
+                    }
+                };
+                let ends_on = match parse_optional_date(&self.new_semester_ends_on) {
+                    Ok(d) => d,
+                    Err(msg) => {
+                        self.error_message = Some(format!("Data de término: {msg}"));
+                        return Task::none();
+                    }
+                };
+                if let (Some(start), Some(end)) = (starts_on, ends_on) {
+                    if end < start {
+                        self.error_message = Some(
+                            "A data de término deve ser igual ou posterior à data de início."
+                                .to_string(),
+                        );
+                        return Task::none();
+                    }
+                }
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                let payload = CreateSemesterRequest {
+                    name,
+                    starts_on,
+                    ends_on,
+                    is_active: self.new_semester_active,
+                };
+                self.begin_requests(1, "Criando semestre...");
+                Task::perform(
+                    async move { client.create_semester(&payload).await },
+                    Message::SemesterCreated,
+                )
+            }
+            Message::SemesterCreated(result) => {
+                self.finish_request();
+                match result {
+                    Ok(semester) => {
+                        self.new_semester_name.clear();
+                        self.new_semester_starts_on.clear();
+                        self.new_semester_ends_on.clear();
+                        self.selected_semester_id = Some(semester.id);
+                        self.info_message =
+                            Some(format!("Semestre \"{}\" criado.", semester.name));
+                        self.refresh_workspace()
+                    }
+                    Err(err) => {
+                        self.handle_api_error(err);
+                        Task::none()
+                    }
+                }
+            }
+
+            // Subjects
+            Message::NewSubjectNameChanged(v) => {
+                self.new_subject_name = v;
+                Task::none()
+            }
+            Message::NewSubjectCodeChanged(v) => {
+                self.new_subject_code = v;
+                Task::none()
+            }
+            Message::NewSubjectPresetChanged(v) => {
+                self.new_subject_preset = v;
+                Task::none()
+            }
+            Message::NewSubjectPassingGradeChanged(v) => {
+                self.new_subject_passing_grade = v;
+                Task::none()
+            }
+            Message::CreateSubject => {
+                self.error_message = None;
+                self.info_message = None;
+
+                let Some(semester_id) = self.selected_semester_id else {
+                    self.error_message =
+                        Some("Crie ou selecione um semestre antes de adicionar disciplinas.".to_string());
+                    return Task::none();
+                };
+                let name = self.new_subject_name.trim().to_string();
+                if name.is_empty() {
+                    self.error_message = Some("Informe o nome da disciplina.".to_string());
+                    return Task::none();
+                }
+                let passing_grade = match parse_f64_pt(&self.new_subject_passing_grade) {
+                    Ok(v) if (0.0..=10.0).contains(&v) => v,
+                    _ => {
+                        self.error_message =
+                            Some("A média de aprovação deve estar entre 0,0 e 10,0.".to_string());
+                        return Task::none();
+                    }
+                };
+                let code = {
+                    let trimmed = self.new_subject_code.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                };
+
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                let payload = CreateSubjectRequest {
+                    semester_id,
+                    name,
+                    code,
+                    passing_grade,
+                    color_hex: None,
+                    preset: Some(self.new_subject_preset.to_preset()),
+                };
+                self.begin_requests(1, "Criando disciplina...");
+                Task::perform(
+                    async move { client.create_subject(&payload).await },
+                    Message::SubjectCreated,
+                )
+            }
+            Message::SubjectCreated(result) => {
+                self.finish_request();
+                match result {
+                    Ok(item) => {
+                        self.new_subject_name.clear();
+                        self.new_subject_code.clear();
+                        self.info_message =
+                            Some(format!("Disciplina \"{}\" criada.", item.subject.name));
+                        self.refresh_workspace()
+                    }
+                    Err(err) => {
+                        self.handle_api_error(err);
+                        Task::none()
+                    }
+                }
+            }
+            Message::DeleteSubject(id) => {
+                self.error_message = None;
+                self.info_message = None;
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.begin_requests(1, "Excluindo disciplina...");
+                Task::perform(
+                    async move { (id, client.delete_subject(id).await) },
+                    |(id, res)| Message::SubjectDeleted(id, res),
+                )
+            }
+            Message::SubjectDeleted(id, result) => {
+                self.finish_request();
+                match result {
+                    Ok(()) => {
+                        if self
+                            .opened_subject
+                            .as_ref()
+                            .is_some_and(|d| d.subject.id == id)
+                        {
+                            self.opened_subject = None;
+                        }
+                        self.info_message = Some("Disciplina excluída.".to_string());
+                        self.refresh_workspace()
+                    }
+                    Err(err) => {
+                        self.handle_api_error(err);
+                        Task::none()
+                    }
+                }
+            }
+            Message::OpenSubject(subject_id) => {
+                self.active_tab = Tab::Subjects;
+                self.error_message = None;
+                self.info_message = None;
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.begin_requests(1, "Carregando avaliações da disciplina...");
+                Task::perform(
+                    async move { client.list_subject_assessments(subject_id).await },
+                    Message::SubjectAssessmentsLoaded,
+                )
+            }
+            Message::CloseSubjectDetail => {
+                self.opened_subject = None;
+                self.error_message = None;
+                Task::none()
+            }
+
+            // Assessments
+            Message::AssessmentScoreInputChanged(id, val) => {
+                self.assessment_score_inputs.insert(id, val);
+                Task::none()
+            }
+            Message::SaveAssessmentScore(id) => {
+                if self.busy {
+                    return Task::none();
+                }
+                self.error_message = None;
+                self.info_message = None;
+                let raw = self
+                    .assessment_score_inputs
+                    .get(&id)
+                    .map(String::as_str)
+                    .unwrap_or("")
+                    .trim();
+
+                let score_opt = if raw.is_empty() {
+                    None
+                } else {
+                    match parse_f64_pt(raw) {
+                        Ok(v) if v >= 0.0 => Some(v),
+                        Ok(_) => {
+                            self.error_message =
+                                Some("A nota não pode ser negativa.".to_string());
+                            return Task::none();
+                        }
+                        Err(msg) => {
+                            self.error_message = Some(msg);
+                            return Task::none();
+                        }
+                    }
+                };
+
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.begin_requests(1, "Salvando nota...");
+                Task::perform(
+                    async move {
+                        let res = client.update_assessment_score(id, score_opt).await;
+                        (id, score_opt, res)
+                    },
+                    |(id, score_opt, res)| Message::AssessmentScoreUpdated(id, score_opt, res),
+                )
+            }
+            Message::ClearAssessmentScore(id) => {
+                self.error_message = None;
+                self.info_message = None;
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.begin_requests(1, "Limpando nota...");
+                Task::perform(
+                    async move {
+                        let res = client.update_assessment_score(id, None).await;
+                        (id, None, res)
+                    },
+                    |(id, score_opt, res)| Message::AssessmentScoreUpdated(id, score_opt, res),
+                )
+            }
+            Message::AssessmentScoreUpdated(id, new_score, result) => {
+                self.finish_request();
+                match result {
+                    Ok(summary) => {
+                        if let Some(detail) = &mut self.opened_subject {
+                            detail.grade_summary = summary;
+                            if let Some(a) = detail.assessments.iter_mut().find(|a| a.id == id) {
+                                a.score = new_score;
+                            }
+                        }
+                        match new_score {
+                            Some(val) => {
+                                self.assessment_score_inputs
+                                    .insert(id, format_score_input(val));
+                                self.info_message = Some("Nota atualizada.".to_string());
+                            }
+                            None => {
+                                self.assessment_score_inputs.remove(&id);
+                                self.info_message = Some("Nota removida.".to_string());
+                            }
+                        }
+                        let Some(client) = self.api.clone() else {
+                            return Task::none();
+                        };
+                        let selected_sem = self.selected_semester_id;
+                        let c_today = client.clone();
+                        let c_sub = client;
+                        self.begin_requests(2, "Atualizando resumos...");
+                        Task::batch([
+                            Task::perform(
+                                async move { c_today.get_today().await },
+                                Message::TodayLoaded,
+                            ),
+                            Task::perform(
+                                async move { c_sub.list_subjects(selected_sem).await },
+                                Message::SubjectsLoaded,
+                            ),
+                        ])
+                    }
+                    Err(err) => {
+                        self.handle_api_error(err);
+                        Task::none()
+                    }
+                }
+            }
+            Message::NewAssessmentNameChanged(v) => {
+                self.new_assessment_name = v;
+                Task::none()
+            }
+            Message::NewAssessmentKindChanged(v) => {
+                self.new_assessment_kind = v;
+                Task::none()
+            }
+            Message::NewAssessmentParentChanged(opt) => {
+                self.new_assessment_parent_id = opt.id;
+                Task::none()
+            }
+            Message::NewAssessmentWeightChanged(v) => {
+                self.new_assessment_weight = v;
+                Task::none()
+            }
+            Message::NewAssessmentMaxScoreChanged(v) => {
+                self.new_assessment_max_score = v;
+                Task::none()
+            }
+            Message::NewAssessmentDueDateChanged(v) => {
+                self.new_assessment_due_date = v;
+                Task::none()
+            }
+            Message::NewAssessmentNotesChanged(v) => {
+                self.new_assessment_notes = v;
+                Task::none()
+            }
+            Message::CreateAssessment => {
+                self.error_message = None;
+                self.info_message = None;
+                let Some(detail) = &self.opened_subject else {
+                    return Task::none();
+                };
+                let subject_id = detail.subject.id;
+                let next_sort = detail
+                    .assessments
+                    .iter()
+                    .map(|a| a.sort_order)
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+
+                let name = self.new_assessment_name.trim().to_string();
+                if name.is_empty() {
+                    self.error_message = Some("Informe o nome da avaliação.".to_string());
+                    return Task::none();
+                }
+                let weight = match parse_f64_pt(&self.new_assessment_weight) {
+                    Ok(v) if v >= 0.0 => v,
+                    _ => {
+                        self.error_message =
+                            Some("Informe um peso numérico maior ou igual a zero.".to_string());
+                        return Task::none();
+                    }
+                };
+                let max_score = match parse_f64_pt(&self.new_assessment_max_score) {
+                    Ok(v) if v > 0.0 => v,
+                    _ => {
+                        self.error_message =
+                            Some("A nota máxima deve ser maior que zero.".to_string());
+                        return Task::none();
+                    }
+                };
+                let due_date = match parse_optional_date(&self.new_assessment_due_date) {
+                    Ok(d) => d,
+                    Err(msg) => {
+                        self.error_message = Some(msg);
+                        return Task::none();
+                    }
+                };
+                let notes = {
+                    let trimmed = self.new_assessment_notes.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                };
+
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                let payload = CreateAssessmentRequest {
+                    subject_id,
+                    parent_id: self.new_assessment_parent_id,
+                    name,
+                    kind: self.new_assessment_kind.to_kind(),
+                    weight,
+                    max_score,
+                    score: None,
+                    due_date,
+                    notes,
+                    sort_order: next_sort,
+                };
+                self.begin_requests(1, "Adicionando avaliação...");
+                Task::perform(
+                    async move { client.create_assessment(&payload).await },
+                    Message::AssessmentCreated,
+                )
+            }
+            Message::AssessmentCreated(result) => {
+                self.finish_request();
+                match result {
+                    Ok(created) => {
+                        self.new_assessment_name.clear();
+                        self.new_assessment_due_date.clear();
+                        self.new_assessment_notes.clear();
+                        self.info_message =
+                            Some(format!("Avaliação \"{}\" adicionada.", created.name));
+                        self.refresh_workspace()
+                    }
+                    Err(err) => {
+                        self.handle_api_error(err);
+                        Task::none()
+                    }
+                }
+            }
+            Message::DeleteAssessment(id) => {
+                self.error_message = None;
+                self.info_message = None;
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.begin_requests(1, "Excluindo avaliação...");
+                Task::perform(
+                    async move { client.delete_assessment(id).await },
+                    Message::AssessmentDeleted,
+                )
+            }
+            Message::AssessmentDeleted(result) => {
+                self.finish_request();
+                match result {
+                    Ok(()) => {
+                        self.info_message = Some("Avaliação excluída.".to_string());
+                        self.refresh_workspace()
+                    }
+                    Err(err) => {
+                        self.handle_api_error(err);
+                        Task::none()
+                    }
+                }
+            }
+
+            // Tasks
+            Message::TaskFilterChanged(filter) => {
+                self.task_filter = filter;
+                self.error_message = None;
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                let status = filter.to_api_status();
+                self.begin_requests(1, "Filtrando tarefas...");
+                Task::perform(
+                    async move { client.list_tasks(None, status).await },
+                    Message::TasksLoaded,
+                )
+            }
+            Message::NewTaskTitleChanged(v) => {
+                self.new_task_title = v;
+                Task::none()
+            }
+            Message::NewTaskDescriptionChanged(v) => {
+                self.new_task_description = v;
+                Task::none()
+            }
+            Message::NewTaskKindChanged(v) => {
+                self.new_task_kind = v;
+                Task::none()
+            }
+            Message::NewTaskEffortChanged(v) => {
+                self.new_task_effort = v;
+                Task::none()
+            }
+            Message::NewTaskDueDateChanged(v) => {
+                self.new_task_due_date = v;
+                Task::none()
+            }
+            Message::NewTaskSubjectChanged(opt) => {
+                self.new_task_subject_id = opt.id;
+                Task::none()
+            }
+            Message::CreateTask => {
+                if self.busy {
+                    return Task::none();
+                }
+                self.error_message = None;
+                self.info_message = None;
+                let title = self.new_task_title.trim().to_string();
+                if title.is_empty() {
+                    self.error_message = Some("Informe o título da tarefa.".to_string());
+                    return Task::none();
+                }
+                let due_at = match parse_optional_due_at(&self.new_task_due_date) {
+                    Ok(dt) => dt,
+                    Err(msg) => {
+                        self.error_message = Some(msg);
+                        return Task::none();
+                    }
+                };
+                let description = {
+                    let trimmed = self.new_task_description.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                };
+
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                let payload = CreateTaskRequest {
+                    subject_id: self.new_task_subject_id,
+                    assessment_id: None,
+                    title,
+                    description,
+                    kind: self.new_task_kind.to_kind(),
+                    status: TaskStatus::Todo,
+                    due_at,
+                    effort: self.new_task_effort.0,
+                    manual_boost: 0,
+                };
+                self.begin_requests(1, "Criando tarefa...");
+                Task::perform(
+                    async move { client.create_task(&payload).await },
+                    Message::TaskCreated,
+                )
+            }
+            Message::TaskCreated(result) => {
+                self.finish_request();
+                match result {
+                    Ok(created) => {
+                        self.new_task_title.clear();
+                        self.new_task_description.clear();
+                        self.new_task_due_date.clear();
+                        self.info_message = Some(format!("Tarefa \"{}\" criada.", created.title));
+                        self.refresh_workspace()
+                    }
+                    Err(err) => {
+                        self.handle_api_error(err);
+                        Task::none()
+                    }
+                }
+            }
+            Message::SetTaskStatus(id, new_status) => {
+                self.error_message = None;
+                self.info_message = None;
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                let payload = UpdateTaskRequest {
+                    subject_id: None,
+                    assessment_id: None,
+                    title: None,
+                    description: None,
+                    kind: None,
+                    status: Some(new_status),
+                    due_at: None,
+                    effort: None,
+                    manual_boost: None,
+                };
+                self.begin_requests(1, "Atualizando status da tarefa...");
+                Task::perform(
+                    async move { client.update_task(id, &payload).await },
+                    Message::TaskUpdated,
+                )
+            }
+            Message::TaskUpdated(result) => {
+                self.finish_request();
+                match result {
+                    Ok(_) => {
+                        self.info_message = Some("Status da tarefa atualizado.".to_string());
+                        self.refresh_workspace()
+                    }
+                    Err(err) => {
+                        self.handle_api_error(err);
+                        Task::none()
+                    }
+                }
+            }
+            Message::DeleteTask(id) => {
+                self.error_message = None;
+                self.info_message = None;
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.begin_requests(1, "Excluindo tarefa...");
+                Task::perform(
+                    async move { client.delete_task(id).await },
+                    Message::TaskDeleted,
+                )
+            }
+            Message::TaskDeleted(result) => {
+                self.finish_request();
+                match result {
+                    Ok(()) => {
+                        self.info_message = Some("Tarefa excluída.".to_string());
+                        self.refresh_workspace()
+                    }
+                    Err(err) => {
+                        self.handle_api_error(err);
+                        Task::none()
+                    }
+                }
+            }
+        }
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        match self.screen {
+            Screen::RestoringSession => ui::login::view_restoring(self),
+            Screen::Auth => ui::login::view_auth(self),
+            Screen::Main => self.view_main(),
+        }
+    }
+
+    fn view_main(&self) -> Element<'_, Message> {
+        let user_label = match &self.current_user {
+            Some(user) => user
+                .display_name
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&user.email)
+                .to_string(),
+            None => "Usuário".to_string(),
+        };
+        let user_email = self
+            .current_user
+            .as_ref()
+            .map(|u| u.email.as_str())
+            .unwrap_or("");
+        let server_label = self
+            .api
+            .as_ref()
+            .map(|c| c.base_url())
+            .unwrap_or(self.server_url_input.as_str());
+
+        let nav_today = button(text("Hoje (Foco)").size(15))
+            .padding([11, 14])
+            .width(Length::Fill)
+            .style(theme::nav_button_style(self.active_tab == Tab::Today))
+            .on_press(Message::SelectTab(Tab::Today));
+
+        let nav_subjects = button(text("Disciplinas & Notas").size(15))
+            .padding([11, 14])
+            .width(Length::Fill)
+            .style(theme::nav_button_style(self.active_tab == Tab::Subjects))
+            .on_press(Message::SelectTab(Tab::Subjects));
+
+        let nav_tasks = button(text("Todas as Tarefas").size(15))
+            .padding([11, 14])
+            .width(Length::Fill)
+            .style(theme::nav_button_style(self.active_tab == Tab::Tasks))
+            .on_press(Message::SelectTab(Tab::Tasks));
+
+        let refresh_btn = button(
+            row![
+                horizontal_space(),
+                text(if self.busy { "Atualizando..." } else { "Atualizar" }).size(14),
+                horizontal_space()
+            ]
+            .align_y(Alignment::Center),
+        )
+        .padding([10, 12])
+        .width(Length::Fill)
+        .style(button::secondary)
+        .on_press_maybe((!self.busy).then_some(Message::RefreshAll));
+
+        let logout_btn = button(
+            row![horizontal_space(), text("Sair").size(14), horizontal_space()]
+                .align_y(Alignment::Center),
+        )
+        .padding([10, 12])
+        .width(Length::Fill)
+        .style(button::danger)
+        .on_press_maybe((!self.busy).then_some(Message::LogoutPressed));
+
+        let sidebar = container(
+            column![
+                text("Central Duck")
+                    .size(20)
+                    .color(theme::TEXT_PRIMARY),
+                text("Studing").size(13).color(theme::ACCENT_BLUE),
+                Space::with_height(8),
+                container(
+                    column![
+                        text(user_label).size(14).color(theme::TEXT_PRIMARY),
+                        text(user_email).size(11).color(theme::TEXT_MUTED),
+                        text(server_label).size(10).color(theme::TEXT_MUTED),
+                    ]
+                    .spacing(2),
+                )
+                .padding(10)
+                .width(Length::Fill)
+                .style(theme::card_style),
+                horizontal_rule(1),
+                nav_today,
+                nav_subjects,
+                nav_tasks,
+                Space::with_height(Length::Fill),
+                horizontal_rule(1),
+                refresh_btn,
+                logout_btn,
+            ]
+            .spacing(8)
+            .padding(16)
+            .height(Length::Fill),
+        )
+        .width(Length::Fixed(245.0))
+        .height(Length::Fill)
+        .style(theme::sidebar_style);
+
+        let mut right_col = column![].width(Length::Fill).height(Length::Fill);
+
+        if self.busy && !self.busy_message.is_empty() {
+            right_col = right_col.push(
+                container(text(&self.busy_message).size(13).color(theme::ACCENT_BLUE))
+                    .padding([8, 16])
+                    .width(Length::Fill)
+                    .style(theme::tinted_card_style(theme::ACCENT_BLUE)),
+            );
+        }
+
+        if let Some(err) = &self.error_message {
+            right_col = right_col.push(
+                container(
+                    row![
+                        text(err)
+                            .size(13)
+                            .color(theme::ACCENT_RED)
+                            .width(Length::Fill),
+                        button(text("Fechar").size(12))
+                            .padding([4, 8])
+                            .style(button::text)
+                            .on_press(Message::DismissBanner),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .padding([8, 16])
+                .width(Length::Fill)
+                .style(theme::tinted_card_style(theme::ACCENT_RED)),
+            );
+        }
+
+        if let Some(info) = &self.info_message {
+            right_col = right_col.push(
+                container(
+                    row![
+                        text(info)
+                            .size(13)
+                            .color(theme::ACCENT_GREEN)
+                            .width(Length::Fill),
+                        button(text("Fechar").size(12))
+                            .padding([4, 8])
+                            .style(button::text)
+                            .on_press(Message::DismissBanner),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .padding([8, 16])
+                .width(Length::Fill)
+                .style(theme::tinted_card_style(theme::ACCENT_GREEN)),
+            );
+        }
+
+        let tab_content = match self.active_tab {
+            Tab::Today => ui::today::view(self),
+            Tab::Subjects => ui::subjects::view(self),
+            Tab::Tasks => ui::tasks::view(self),
+        };
+
+        right_col = right_col.push(tab_content);
+
+        container(
+            row![sidebar, right_col]
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::app_background)
+        .into()
+    }
+}
+
+fn format_score_input(value: f64) -> String {
+    let formatted = format!("{value:.2}");
+    formatted
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_string()
 }

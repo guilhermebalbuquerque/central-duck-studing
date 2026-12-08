@@ -1,0 +1,12 @@
+target
+.git
+.gitignore
+.env
+.env.*
+*.log
+docs
+README.md
+AGENTS.md
+render.yaml
+.DS_Store
+Thumbs.db
