@@ -2,10 +2,10 @@ mod api;
 mod storage;
 mod ui;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, row, text, Space,
+    button, column, container, horizontal_rule, horizontal_space, image, row, text, Space,
 };
 use iced::{Alignment, Element, Length, Size, Task, Theme};
 use shared::dto::{
@@ -26,8 +26,20 @@ use crate::ui::{
 fn main() -> iced::Result {
     iced::application(App::title, App::update, App::view)
         .theme(App::theme)
-        .window_size(Size::new(1240.0, 820.0))
+        .window(iced::window::Settings {
+            size: Size::new(1280.0, 840.0),
+            min_size: Some(Size::new(920.0, 620.0)),
+            icon: load_window_icon(),
+            ..Default::default()
+        })
         .run_with(App::new)
+}
+
+fn load_window_icon() -> Option<iced::window::Icon> {
+    let bytes = include_bytes!("../assets/duck-icon.png");
+    let img = ::image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    iced::window::icon::from_rgba(img.into_raw(), w, h).ok()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +76,7 @@ pub struct App {
 
     // Auth form
     pub(crate) auth_mode: AuthMode,
+    pub(crate) show_server_config: bool,
     pub(crate) server_url_input: String,
     pub(crate) email_input: String,
     pub(crate) password_input: String,
@@ -80,6 +93,13 @@ pub struct App {
     pub(crate) assessment_score_inputs: HashMap<Uuid, String>,
     pub(crate) tasks: Vec<StudyTask>,
     pub(crate) task_filter: TaskFilter,
+    pub(crate) task_search_query: String,
+    pub(crate) expanded_task_ids: HashSet<Uuid>,
+
+    // Collapsible forms
+    pub(crate) show_new_semester_form: bool,
+    pub(crate) show_new_subject_form: bool,
+    pub(crate) show_new_task_form: bool,
 
     // New semester form
     pub(crate) new_semester_name: String,
@@ -116,6 +136,7 @@ pub enum Message {
     // Session & auth
     SessionRestored(Result<(UserInfo, TodayDashboardResponse), ApiError>),
     AuthModeChanged(AuthMode),
+    ToggleServerConfig,
     ServerUrlChanged(String),
     EmailChanged(String),
     PasswordChanged(String),
@@ -141,6 +162,7 @@ pub enum Message {
     TasksLoaded(Result<Vec<StudyTask>, ApiError>),
 
     // Semesters
+    ToggleNewSemesterForm,
     SelectSemester(Uuid),
     NewSemesterNameChanged(String),
     NewSemesterStartsOnChanged(String),
@@ -150,6 +172,7 @@ pub enum Message {
     SemesterCreated(Result<Semester, ApiError>),
 
     // Subjects
+    ToggleNewSubjectForm,
     NewSubjectNameChanged(String),
     NewSubjectCodeChanged(String),
     NewSubjectPresetChanged(PresetOption),
@@ -179,6 +202,9 @@ pub enum Message {
     AssessmentDeleted(Result<(), ApiError>),
 
     // Tasks
+    ToggleNewTaskForm,
+    ToggleTaskDetails(Uuid),
+    TaskSearchChanged(String),
     TaskFilterChanged(TaskFilter),
     NewTaskTitleChanged(String),
     NewTaskDescriptionChanged(String),
@@ -211,6 +237,7 @@ impl App {
             info_message: None,
 
             auth_mode: AuthMode::Login,
+            show_server_config: false,
             server_url_input: server_url.clone(),
             email_input: String::new(),
             password_input: String::new(),
@@ -226,6 +253,12 @@ impl App {
             assessment_score_inputs: HashMap::new(),
             tasks: Vec::new(),
             task_filter: TaskFilter::All,
+            task_search_query: String::new(),
+            expanded_task_ids: HashSet::new(),
+
+            show_new_semester_form: false,
+            show_new_subject_form: false,
+            show_new_task_form: false,
 
             new_semester_name: String::new(),
             new_semester_starts_on: String::new(),
@@ -324,6 +357,11 @@ impl App {
         self.opened_subject = None;
         self.assessment_score_inputs.clear();
         self.tasks.clear();
+        self.task_search_query.clear();
+        self.expanded_task_ids.clear();
+        self.show_new_semester_form = false;
+        self.show_new_subject_form = false;
+        self.show_new_task_form = false;
         self.pending_requests = 0;
         self.busy = false;
         self.busy_message.clear();
@@ -432,6 +470,10 @@ impl App {
                 self.auth_mode = mode;
                 self.error_message = None;
                 self.info_message = None;
+                Task::none()
+            }
+            Message::ToggleServerConfig => {
+                self.show_server_config = !self.show_server_config;
                 Task::none()
             }
             Message::ServerUrlChanged(val) => {
@@ -745,6 +787,10 @@ impl App {
             }
 
             // Semesters
+            Message::ToggleNewSemesterForm => {
+                self.show_new_semester_form = !self.show_new_semester_form;
+                Task::none()
+            }
             Message::SelectSemester(semester_id) => {
                 self.selected_semester_id = Some(semester_id);
                 self.opened_subject = None;
@@ -830,6 +876,7 @@ impl App {
                         self.new_semester_name.clear();
                         self.new_semester_starts_on.clear();
                         self.new_semester_ends_on.clear();
+                        self.show_new_semester_form = false;
                         self.selected_semester_id = Some(semester.id);
                         self.info_message =
                             Some(format!("Semestre \"{}\" criado.", semester.name));
@@ -843,6 +890,10 @@ impl App {
             }
 
             // Subjects
+            Message::ToggleNewSubjectForm => {
+                self.show_new_subject_form = !self.show_new_subject_form;
+                Task::none()
+            }
             Message::NewSubjectNameChanged(v) => {
                 self.new_subject_name = v;
                 Task::none()
@@ -913,6 +964,7 @@ impl App {
                     Ok(item) => {
                         self.new_subject_name.clear();
                         self.new_subject_code.clear();
+                        self.show_new_subject_form = false;
                         self.info_message =
                             Some(format!("Disciplina \"{}\" criada.", item.subject.name));
                         self.refresh_workspace()
@@ -1226,6 +1278,20 @@ impl App {
             }
 
             // Tasks
+            Message::ToggleNewTaskForm => {
+                self.show_new_task_form = !self.show_new_task_form;
+                Task::none()
+            }
+            Message::ToggleTaskDetails(id) => {
+                if !self.expanded_task_ids.remove(&id) {
+                    self.expanded_task_ids.insert(id);
+                }
+                Task::none()
+            }
+            Message::TaskSearchChanged(q) => {
+                self.task_search_query = q;
+                Task::none()
+            }
             Message::TaskFilterChanged(filter) => {
                 self.task_filter = filter;
                 self.error_message = None;
@@ -1317,6 +1383,7 @@ impl App {
                         self.new_task_title.clear();
                         self.new_task_description.clear();
                         self.new_task_due_date.clear();
+                        self.show_new_task_form = false;
                         self.info_message = Some(format!("Tarefa \"{}\" criada.", created.title));
                         self.refresh_workspace()
                     }
@@ -1419,62 +1486,96 @@ impl App {
             .map(|c| c.base_url())
             .unwrap_or(self.server_url_input.as_str());
 
-        let nav_today = button(text("Hoje (Foco)").size(15))
-            .padding([11, 14])
-            .width(Length::Fill)
-            .style(theme::nav_button_style(self.active_tab == Tab::Today))
-            .on_press(Message::SelectTab(Tab::Today));
+        let pending_count = self
+            .today_dashboard
+            .as_ref()
+            .map(|d| {
+                d.prioritized_tasks
+                    .iter()
+                    .filter(|t| t.task.status != TaskStatus::Done)
+                    .count()
+            })
+            .unwrap_or_else(|| {
+                self.tasks
+                    .iter()
+                    .filter(|t| t.status != TaskStatus::Done)
+                    .count()
+            });
 
-        let nav_subjects = button(text("Disciplinas & Notas").size(15))
-            .padding([11, 14])
-            .width(Length::Fill)
-            .style(theme::nav_button_style(self.active_tab == Tab::Subjects))
-            .on_press(Message::SelectTab(Tab::Subjects));
+        let nav_today = nav_item(
+            "Hoje (Foco)",
+            Some(pending_count),
+            self.active_tab == Tab::Today,
+            Tab::Today,
+        );
 
-        let nav_tasks = button(text("Todas as Tarefas").size(15))
-            .padding([11, 14])
-            .width(Length::Fill)
-            .style(theme::nav_button_style(self.active_tab == Tab::Tasks))
-            .on_press(Message::SelectTab(Tab::Tasks));
+        let nav_subjects = nav_item(
+            "Disciplinas & Notas",
+            Some(self.subjects.len()),
+            self.active_tab == Tab::Subjects,
+            Tab::Subjects,
+        );
+
+        let nav_tasks = nav_item(
+            "Todas as Tarefas",
+            Some(self.tasks.len()),
+            self.active_tab == Tab::Tasks,
+            Tab::Tasks,
+        );
 
         let refresh_btn = button(
             row![
                 horizontal_space(),
-                text(if self.busy { "Atualizando..." } else { "Atualizar" }).size(14),
+                text(if self.busy {
+                    "Sincronizando..."
+                } else {
+                    "Sincronizar"
+                })
+                .size(13),
                 horizontal_space()
             ]
             .align_y(Alignment::Center),
         )
         .padding([10, 12])
         .width(Length::Fill)
-        .style(button::secondary)
+        .style(theme::secondary_button)
         .on_press_maybe((!self.busy).then_some(Message::RefreshAll));
 
         let logout_btn = button(
-            row![horizontal_space(), text("Sair").size(14), horizontal_space()]
+            row![horizontal_space(), text("Sair").size(13), horizontal_space()]
                 .align_y(Alignment::Center),
         )
         .padding([10, 12])
         .width(Length::Fill)
-        .style(button::danger)
+        .style(theme::danger_button)
         .on_press_maybe((!self.busy).then_some(Message::LogoutPressed));
+
+        let brand = row![
+            image(ui::app_logo_handle()).width(36).height(36),
+            column![
+                text("Central Duck")
+                    .size(18)
+                    .color(theme::TEXT_PRIMARY),
+                text("Studing").size(12).color(theme::ACCENT_GOLD),
+            ]
+            .spacing(1),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
 
         let sidebar = container(
             column![
-                text("Central Duck")
-                    .size(20)
-                    .color(theme::TEXT_PRIMARY),
-                text("Studing").size(13).color(theme::ACCENT_BLUE),
-                Space::with_height(8),
+                brand,
+                Space::with_height(6),
                 container(
                     column![
                         text(user_label).size(14).color(theme::TEXT_PRIMARY),
                         text(user_email).size(11).color(theme::TEXT_MUTED),
                         text(server_label).size(10).color(theme::TEXT_MUTED),
                     ]
-                    .spacing(2),
+                    .spacing(3),
                 )
-                .padding(10)
+                .padding(12)
                 .width(Length::Fill)
                 .style(theme::card_style),
                 horizontal_rule(1),
@@ -1487,10 +1588,10 @@ impl App {
                 logout_btn,
             ]
             .spacing(8)
-            .padding(16)
+            .padding(18)
             .height(Length::Fill),
         )
-        .width(Length::Fixed(245.0))
+        .width(Length::Fixed(255.0))
         .height(Length::Fill)
         .style(theme::sidebar_style);
 
@@ -1499,7 +1600,7 @@ impl App {
         if self.busy && !self.busy_message.is_empty() {
             right_col = right_col.push(
                 container(text(&self.busy_message).size(13).color(theme::ACCENT_BLUE))
-                    .padding([8, 16])
+                    .padding([8, 20])
                     .width(Length::Fill)
                     .style(theme::tinted_card_style(theme::ACCENT_BLUE)),
             );
@@ -1514,14 +1615,14 @@ impl App {
                             .color(theme::ACCENT_RED)
                             .width(Length::Fill),
                         button(text("Fechar").size(12))
-                            .padding([4, 8])
-                            .style(button::text)
+                            .padding([4, 10])
+                            .style(theme::ghost_button)
                             .on_press(Message::DismissBanner),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
                 )
-                .padding([8, 16])
+                .padding([8, 20])
                 .width(Length::Fill)
                 .style(theme::tinted_card_style(theme::ACCENT_RED)),
             );
@@ -1536,14 +1637,14 @@ impl App {
                             .color(theme::ACCENT_GREEN)
                             .width(Length::Fill),
                         button(text("Fechar").size(12))
-                            .padding([4, 8])
-                            .style(button::text)
+                            .padding([4, 10])
+                            .style(theme::ghost_button)
                             .on_press(Message::DismissBanner),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
                 )
-                .padding([8, 16])
+                .padding([8, 20])
                 .width(Length::Fill)
                 .style(theme::tinted_card_style(theme::ACCENT_GREEN)),
             );
@@ -1569,10 +1670,47 @@ impl App {
     }
 }
 
+fn nav_item<'a>(
+    label: &'a str,
+    count: Option<usize>,
+    active: bool,
+    tab: Tab,
+) -> Element<'a, Message> {
+    let mut content = row![text(label).size(14).width(Length::Fill)].align_y(Alignment::Center);
+    if let Some(n) = count {
+        content = content.push(
+            container(text(n.to_string()).size(11))
+                .padding([2, 8])
+                .style(theme::badge_style(if active {
+                    theme::ACCENT_GOLD
+                } else {
+                    theme::TEXT_MUTED
+                })),
+        );
+    }
+
+    button(content)
+        .padding([11, 14])
+        .width(Length::Fill)
+        .style(theme::nav_button_style(active))
+        .on_press(Message::SelectTab(tab))
+        .into()
+}
+
 fn format_score_input(value: f64) -> String {
     let formatted = format!("{value:.2}");
     formatted
         .trim_end_matches('0')
         .trim_end_matches('.')
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_window_icon;
+
+    #[test]
+    fn embedded_window_icon_decodes_cleanly() {
+        assert!(load_window_icon().is_some());
+    }
 }

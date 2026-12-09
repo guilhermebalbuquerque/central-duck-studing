@@ -15,6 +15,15 @@ Este arquivo funciona como **pool de memória persistente entre chats** no Antig
 
 ---
 
+## 1.5. Regra do Oráculo, Testes de Regressão e CI (Ciclo de Feedback Real)
+
+1. **Todo erro vira um teste automatizado:** Sempre que encontrar um bug, regressão ou falha de compilação/lógica em runtime, **crie um teste automatizado que reproduza exatamente aquele erro** antes/junto com a correção — garantindo que o bug nunca volte silenciosamente.
+2. **Oráculo objetivo obrigatório:** Nunca considere uma alteração "pronta" só por parecer certa; valide objetivamente rodando `cargo check --workspace --all-targets` e `cargo test --workspace` (0 erros e 0 warnings), além de validar endpoints/UI quando aplicável.
+3. **Correção contínua com CI (GitHub Actions):** Quando um teste ou build falhar localmente ou no CI (`.github/workflows/ci.yml` ao dar `git push`), use o log real do erro para diagnosticar e corrigir a causa raiz iterativamente até tudo passar.
+4. **Postura de direção iterativa:** A primeira versão é apenas ponto de partida — exija prova de funcionamento em cada ajuste antes de encerrar.
+
+---
+
 ## 2. Resumo do Projeto & Preferências do Usuário
 
 - **Projeto:** `central-duck-studing` — organizador acadêmico pessoal (disciplinas, tarefas/provas com prioridade automática "O que fazer hoje" e calculadora ponderada hierárquica de notas).
@@ -60,19 +69,18 @@ Este arquivo funciona como **pool de memória persistente entre chats** no Antig
 
 ## 5. Estado Atual das Fases, Ambiente & Pendências
 
-- **Fases 0 a 5 concluídas (MVP v1):**
-  - **Fase 0 & 1 (`crates/shared`):** Workspace Git/Cargo e domínio compartilhado com 9 testes unitários aprovados.
-  - **Fase 2 & 3 (`crates/server`):** Migrations PostgreSQL, auth Argon2id/SHA-256, rate limit, CRUDs isolados por `user_id` e `/api/v1/today` com 5 testes unitários aprovados.
-  - **Fase 4 (`crates/desktop`):** Interface nativa `iced` (Login/Registro, Hoje, Disciplinas & Notas, Todas as Tarefas) + armazenamento de token via `keyring`.
-  - **Fase 5 (Deploy & Linux):** `Dockerfile`, `.dockerignore`, `render.yaml`, `docs/SETUP_DEPLOY.md` e `README.md`.
-- **Verificação:** `cargo test --workspace` passou (14/14 testes: 9 em `shared`, 5 em `server`, 0 warnings) em Windows (`stable-x86_64-pc-windows-gnu`, `rustc 1.100.1`).
-- **Pendências do usuário:** Criar projeto no Neon e configurar `.env` local com `DATABASE_URL`, rodar/testar localmente ou no Render, e fazer `git push` para o repositório privado quando quiser publicar.
+- **MVP v1 + Redesign & Seed Moodle:**
+  - **Domínio (`crates/shared`):** 9 testes unitários aprovados.
+  - **Backend (`crates/server`):** Migrations PostgreSQL, auth Argon2id/SHA-256, rate limit, CRUDs isolados por `user_id`, `/api/v1/today` + utilitário `seed_moodle` (`2026/2`, 6 disciplinas do Moodle e 2 tarefas com prazos em horário local/UTC).
+  - **Desktop (`crates/desktop`):** Visual "Duck Dark" (`theme.rs`), ícone do pato embutido na janela (`duck-icon.png`) e no `.exe` Windows (`build.rs` + `duck-icon.ico`), formulários recolhíveis, KPIs, horários locais (`chrono::Local`), busca e instruções expansíveis.
+  - **CI & Deploy:** `.github/workflows/ci.yml` (Ubuntu `cargo check` + `cargo test`), `Dockerfile`, `.dockerignore`, `render.yaml`, `docs/SETUP_DEPLOY.md`.
+- **Pendências do usuário:** Testar a nova interface e confirmar se deseja publicar a API no Render (`render.yaml`) + `git push` para acionar o CI.
 
 ---
 
 ## 6. Mapa de Arquivos & Registro de Alterações
 
-- **Principais arquivos:** `Cargo.toml`, `.env.example`, `.gitignore`, `.dockerignore`, `Dockerfile`, `render.yaml`, `README.md`, `AGENTS.md`, `docs/SETUP_DEPLOY.md`, `crates/shared/src/{lib,models,grades,presets,priority,dto}.rs`, `crates/server/migrations/20260101000001_initial_schema.sql`, `crates/server/src/{main,config,error,security,rate_limit,state,auth}.rs`, `crates/server/src/routes/{mod,semesters,subjects,assessments,tasks,today}.rs`, `crates/desktop/src/{main,api,storage}.rs`, `crates/desktop/src/ui/{mod,login,today,subjects,tasks}.rs`.
+- **Principais arquivos:** `Cargo.toml`, `.env.example`, `.gitignore`, `.dockerignore`, `.github/workflows/ci.yml`, `Dockerfile`, `render.yaml`, `README.md`, `AGENTS.md`, `docs/SETUP_DEPLOY.md`, `crates/shared/src/*`, `crates/server/{migrations/*,src/*,src/bin/seed_moodle.rs}`, `crates/desktop/{build.rs,assets/*,src/{main,api,storage}.rs,src/ui/{mod,theme,login,today,subjects,tasks}.rs}`.
 - **Registro de alterações recentes:**
-  - **2026-12-07:** Criação do workspace `central-duck-studing` e `crates/shared` (`72f386f`).
-  - **2026-12-07:** Implementação e validação completa do MVP v1: `crates/server` (PostgreSQL + Argon2id + API REST), `crates/desktop` (`iced` + `keyring`), `Dockerfile`, `render.yaml`, `docs/SETUP_DEPLOY.md` e aprovação com 14/14 testes (`cargo test --workspace`, 0 warnings).
+  - **2026-12-07:** MVP v1 completo (`shared`, `server`, `desktop`, `Dockerfile`, `render.yaml`, `docs/SETUP_DEPLOY.md`) aprovado com 14/14 testes (`b2b2acc`).
+  - **2026-12-09:** Seed das 6 disciplinas e 2 tarefas do Moodle (`2026/2`) no Neon via `seed_moodle`, ícone do pato na janela e `.exe`, redesign visual "Duck Dark", regra de oráculo/regressão no `AGENTS.md` e workflow CI no GitHub Actions.

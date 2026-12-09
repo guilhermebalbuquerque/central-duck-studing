@@ -6,12 +6,19 @@ pub mod today;
 
 use std::fmt;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Local, NaiveDate, Utc};
+use iced::widget::image::Handle;
 use iced::Color;
 use shared::grades::GradeStatus;
 use shared::models::{AssessmentKind, TaskKind, TaskStatus};
 use shared::presets::GradingPreset;
 use uuid::Uuid;
+
+const DUCK_ICON_PNG: &[u8] = include_bytes!("../../assets/duck-icon.png");
+
+pub fn app_logo_handle() -> Handle {
+    Handle::from_bytes(DUCK_ICON_PNG)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresetOption {
@@ -245,6 +252,16 @@ pub fn task_kind_label(kind: TaskKind) -> &'static str {
     }
 }
 
+pub fn task_kind_color(kind: TaskKind) -> Color {
+    match kind {
+        TaskKind::Exam => theme::ACCENT_RED,
+        TaskKind::Project => theme::ACCENT_PURPLE,
+        TaskKind::Delivery => theme::ACCENT_GOLD,
+        TaskKind::Study => theme::ACCENT_BLUE,
+        TaskKind::Other => theme::TEXT_MUTED,
+    }
+}
+
 pub fn task_status_label(status: TaskStatus) -> &'static str {
     match status {
         TaskStatus::Todo => "A fazer",
@@ -277,6 +294,17 @@ pub fn next_task_status_action_label(status: TaskStatus) -> &'static str {
     }
 }
 
+pub fn parse_hex_color(hex: Option<&str>) -> Option<Color> {
+    let raw = hex?.trim().strip_prefix('#')?;
+    if raw.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&raw[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&raw[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&raw[4..6], 16).ok()?;
+    Some(Color::from_rgb8(r, g, b))
+}
+
 pub fn parse_f64_pt(raw: &str) -> Result<f64, String> {
     let normalized = raw.trim().replace(',', ".");
     if normalized.is_empty() {
@@ -306,9 +334,14 @@ pub fn parse_optional_due_at(raw: &str) -> Result<Option<DateTime<Utc>>, String>
         return Ok(None);
     };
     let naive_dt = date
-        .and_hms_opt(23, 59, 59)
+        .and_hms_opt(23, 59, 0)
         .ok_or_else(|| "Horário inválido para a data informada.".to_string())?;
-    Ok(Some(naive_dt.and_utc()))
+    let local_dt = naive_dt
+        .and_local_timezone(Local)
+        .earliest()
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|| naive_dt.and_utc());
+    Ok(Some(local_dt))
 }
 
 pub fn format_date_br(date: NaiveDate) -> String {
@@ -316,5 +349,54 @@ pub fn format_date_br(date: NaiveDate) -> String {
 }
 
 pub fn format_datetime_br(dt: DateTime<Utc>) -> String {
-    dt.format("%d/%m/%Y").to_string()
+    dt.with_timezone(&Local)
+        .format("%d/%m/%Y %H:%M")
+        .to_string()
+}
+
+pub fn preview_description(desc: &str) -> String {
+    let first_line = desc
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let chars: Vec<char> = first_line.chars().collect();
+    if chars.len() > 95 {
+        let truncated: String = chars[..95].iter().collect();
+        format!("{truncated}…")
+    } else if desc.lines().filter(|l| !l.trim().is_empty()).count() > 1 {
+        format!("{first_line}…")
+    } else {
+        first_line.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hex_colors_safely() {
+        let parsed = parse_hex_color(Some("#4B83FF")).expect("cor válida");
+        assert!((parsed.r - (0x4B as f32 / 255.0)).abs() < 1e-4);
+        assert!(parse_hex_color(Some("invalid")).is_none());
+        assert!(parse_hex_color(None).is_none());
+    }
+
+    #[test]
+    fn preview_description_truncates_multiline_and_long_text() {
+        assert_eq!(
+            preview_description("Linha 1\nLinha 2"),
+            "Linha 1…"
+        );
+        let long = "a".repeat(120);
+        assert!(preview_description(&long).ends_with('…'));
+    }
+
+    #[test]
+    fn parses_comma_and_dot_decimals() {
+        assert!((parse_f64_pt("7,5").unwrap() - 7.5).abs() < 1e-6);
+        assert!((parse_f64_pt("6.0").unwrap() - 6.0).abs() < 1e-6);
+        assert!(parse_f64_pt("abc").is_err());
+    }
 }

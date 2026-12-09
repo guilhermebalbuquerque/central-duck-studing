@@ -5,7 +5,8 @@ edition.workspace = true
 
 [dependencies]
 shared = { path = "../shared" }
-iced = { version = "0.13", features = ["tokio"] }
+iced = { version = "0.13", features = ["tokio", "image"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 serde.workspace = true

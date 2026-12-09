@@ -11,8 +11,8 @@ use shared::models::Assessment;
 use uuid::Uuid;
 
 use crate::ui::{
-    assessment_kind_label, format_date_br, grade_status_color, grade_status_label, theme,
-    AssessmentKindOption, ParentAssessmentOption, PresetOption,
+    assessment_kind_label, format_date_br, grade_status_color, grade_status_label, parse_hex_color,
+    theme, AssessmentKindOption, ParentAssessmentOption, PresetOption,
 };
 use crate::{App, Message};
 
@@ -24,17 +24,40 @@ pub fn view(app: &App) -> Element<'_, Message> {
 }
 
 fn view_overview(app: &App) -> Element<'_, Message> {
+    let sem_btn_label = if app.show_new_semester_form {
+        "Fechar semestre"
+    } else {
+        "+ Novo semestre"
+    };
+    let sub_btn_label = if app.show_new_subject_form {
+        "Fechar disciplina"
+    } else {
+        "+ Nova disciplina"
+    };
+
     let header = row![
         column![
-            text("Disciplinas & Notas").size(26).color(theme::TEXT_PRIMARY),
-            text("Gerencie semestres, disciplinas com presets de avaliação e cálculo automático de notas")
-                .size(14)
+            text("Disciplinas & Notas")
+                .size(26)
+                .color(theme::TEXT_PRIMARY),
+            text("Acompanhe suas matérias, presets de avaliação e quanto falta para passar")
+                .size(13)
                 .color(theme::TEXT_MUTED),
         ]
-        .spacing(4),
-    ];
+        .spacing(4)
+        .width(Length::Fill),
+        button(text(sem_btn_label).size(13))
+            .padding([8, 14])
+            .style(theme::segmented_button(app.show_new_semester_form))
+            .on_press(Message::ToggleNewSemesterForm),
+        button(text(sub_btn_label).size(13))
+            .padding([8, 14])
+            .style(theme::primary_button)
+            .on_press(Message::ToggleNewSubjectForm),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
 
-    // Semesters bar
     let mut semester_chips = Row::new().spacing(8).align_y(Alignment::Center);
     if app.semesters.is_empty() {
         semester_chips = semester_chips.push(
@@ -52,115 +75,151 @@ fn view_overview(app: &App) -> Element<'_, Message> {
             };
             semester_chips = semester_chips.push(
                 button(text(label).size(13))
-                    .padding([8, 12])
-                    .style(theme::primary_or_secondary(selected))
+                    .padding([8, 14])
+                    .style(theme::segmented_button(selected))
                     .on_press_maybe((!app.busy).then_some(Message::SelectSemester(sem.id))),
             );
         }
     }
 
-    let new_semester_form = container(
-        column![
-            text("Novo semestre").size(16).color(theme::TEXT_PRIMARY),
-            row![
-                text_input("Nome (ex.: 2026/1)", &app.new_semester_name)
-                    .on_input(Message::NewSemesterNameChanged)
-                    .padding(8)
-                    .width(Length::FillPortion(2)),
-                text_input("Início (AAAA-MM-DD)", &app.new_semester_starts_on)
-                    .on_input(Message::NewSemesterStartsOnChanged)
-                    .padding(8)
-                    .width(Length::Fill),
-                text_input("Fim (AAAA-MM-DD)", &app.new_semester_ends_on)
-                    .on_input(Message::NewSemesterEndsOnChanged)
-                    .padding(8)
-                    .width(Length::Fill),
-            ]
-            .spacing(8),
-            row![
-                checkbox("Definir como semestre ativo", app.new_semester_active)
-                    .on_toggle(Message::NewSemesterActiveChanged),
-                horizontal_space(),
-                button(text("Criar semestre").size(13))
-                    .padding([8, 14])
-                    .style(button::primary)
-                    .on_press_maybe((!app.busy).then_some(Message::CreateSemester)),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
+    let mut body = column![
+        header,
+        horizontal_rule(1),
+        row![
+            text("Semestres:").size(14).color(theme::TEXT_MUTED),
+            semester_chips,
         ]
-        .spacing(10),
-    )
-    .padding(16)
-    .width(Length::Fill)
-    .style(theme::card_style);
-
-    // New subject form
-    let preset_picker = pick_list(
-        &PresetOption::ALL[..],
-        Some(app.new_subject_preset),
-        Message::NewSubjectPresetChanged,
-    )
-    .padding(8)
+        .spacing(10)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(16)
+    .max_width(1100.0)
     .width(Length::Fill);
 
-    let can_create_subject = !app.busy && app.selected_semester_id.is_some();
-    let new_subject_form = container(
-        column![
-            text("Nova disciplina no semestre selecionado")
-                .size(16)
-                .color(theme::TEXT_PRIMARY),
-            row![
-                text_input("Nome da disciplina (ex.: Estruturas de Dados)", &app.new_subject_name)
-                    .on_input(Message::NewSubjectNameChanged)
-                    .padding(8)
-                    .width(Length::FillPortion(3)),
-                text_input("Código (opcional)", &app.new_subject_code)
-                    .on_input(Message::NewSubjectCodeChanged)
-                    .padding(8)
-                    .width(Length::FillPortion(1)),
-            ]
-            .spacing(8),
-            row![
-                column![
-                    text("Preset de avaliações").size(12).color(theme::TEXT_MUTED),
-                    preset_picker,
-                ]
-                .spacing(4)
-                .width(Length::FillPortion(2)),
-                column![
-                    text("Média de aprovação").size(12).color(theme::TEXT_MUTED),
-                    text_input("6.0", &app.new_subject_passing_grade)
-                        .on_input(Message::NewSubjectPassingGradeChanged)
-                        .padding(8)
+    if app.show_new_semester_form {
+        let new_semester_form = container(
+            column![
+                text("Novo semestre").size(16).color(theme::TEXT_PRIMARY),
+                row![
+                    text_input("Nome (ex.: 2026/2)", &app.new_semester_name)
+                        .on_input(Message::NewSemesterNameChanged)
+                        .style(theme::input_style)
+                        .padding(9)
+                        .width(Length::FillPortion(2)),
+                    text_input("Início (AAAA-MM-DD)", &app.new_semester_starts_on)
+                        .on_input(Message::NewSemesterStartsOnChanged)
+                        .style(theme::input_style)
+                        .padding(9)
+                        .width(Length::Fill),
+                    text_input("Fim (AAAA-MM-DD)", &app.new_semester_ends_on)
+                        .on_input(Message::NewSemesterEndsOnChanged)
+                        .style(theme::input_style)
+                        .padding(9)
                         .width(Length::Fill),
                 ]
-                .spacing(4)
-                .width(Length::FillPortion(1)),
-                button(text("Criar disciplina").size(13))
-                    .padding([10, 16])
-                    .style(button::primary)
-                    .on_press_maybe(can_create_subject.then_some(Message::CreateSubject)),
+                .spacing(10),
+                row![
+                    checkbox("Definir como semestre ativo", app.new_semester_active)
+                        .on_toggle(Message::NewSemesterActiveChanged)
+                        .style(theme::checkbox_style),
+                    horizontal_space(),
+                    button(text("Criar semestre").size(13))
+                        .padding([9, 16])
+                        .style(theme::primary_button)
+                        .on_press_maybe((!app.busy).then_some(Message::CreateSemester)),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
             ]
-            .spacing(10)
-            .align_y(Alignment::End),
-        ]
-        .spacing(10),
-    )
-    .padding(16)
-    .width(Length::Fill)
-    .style(theme::card_style);
+            .spacing(12),
+        )
+        .padding(18)
+        .width(Length::Fill)
+        .style(theme::card_style);
 
-    // Subjects list
+        body = body.push(new_semester_form);
+    }
+
+    if app.show_new_subject_form {
+        let preset_picker = pick_list(
+            &PresetOption::ALL[..],
+            Some(app.new_subject_preset),
+            Message::NewSubjectPresetChanged,
+        )
+        .style(theme::pick_list_style)
+        .menu_style(theme::pick_list_menu_style)
+        .padding(9)
+        .width(Length::Fill);
+
+        let can_create_subject = !app.busy && app.selected_semester_id.is_some();
+        let new_subject_form = container(
+            column![
+                text("Nova disciplina no semestre selecionado")
+                    .size(16)
+                    .color(theme::TEXT_PRIMARY),
+                row![
+                    text_input(
+                        "Nome da disciplina (ex.: Estruturas de Dados)",
+                        &app.new_subject_name
+                    )
+                    .on_input(Message::NewSubjectNameChanged)
+                    .style(theme::input_style)
+                    .padding(9)
+                    .width(Length::FillPortion(3)),
+                    text_input("Código (opcional)", &app.new_subject_code)
+                        .on_input(Message::NewSubjectCodeChanged)
+                        .style(theme::input_style)
+                        .padding(9)
+                        .width(Length::FillPortion(1)),
+                ]
+                .spacing(10),
+                row![
+                    column![
+                        text("Preset de avaliações")
+                            .size(12)
+                            .color(theme::TEXT_MUTED),
+                        preset_picker,
+                    ]
+                    .spacing(4)
+                    .width(Length::FillPortion(2)),
+                    column![
+                        text("Média de aprovação")
+                            .size(12)
+                            .color(theme::TEXT_MUTED),
+                        text_input("6.0", &app.new_subject_passing_grade)
+                            .on_input(Message::NewSubjectPassingGradeChanged)
+                            .style(theme::input_style)
+                            .padding(9)
+                            .width(Length::Fill),
+                    ]
+                    .spacing(4)
+                    .width(Length::FillPortion(1)),
+                    button(text("Criar disciplina").size(13))
+                        .padding([10, 18])
+                        .style(theme::primary_button)
+                        .on_press_maybe(can_create_subject.then_some(Message::CreateSubject)),
+                ]
+                .spacing(10)
+                .align_y(Alignment::End),
+            ]
+            .spacing(12),
+        )
+        .padding(18)
+        .width(Length::Fill)
+        .style(theme::card_style);
+
+        body = body.push(new_subject_form);
+    }
+
     let mut subjects_col = Column::new().spacing(10);
     if app.subjects.is_empty() {
         subjects_col = subjects_col.push(
             container(
-                text("Nenhuma disciplina neste semestre. Crie uma acima para começar.")
+                text("Nenhuma disciplina neste semestre. Clique em \"+ Nova disciplina\" acima para criar.")
                     .size(13)
                     .color(theme::TEXT_MUTED),
             )
-            .padding(16)
+            .padding(18)
             .width(Length::Fill)
             .style(theme::card_style),
         );
@@ -169,6 +228,8 @@ fn view_overview(app: &App) -> Element<'_, Message> {
             let summary = &item.grade_summary;
             let status_color = grade_status_color(summary.status);
             let status_label = grade_status_label(summary.status);
+            let dot_color =
+                parse_hex_color(item.subject.color_hex.as_deref()).unwrap_or(status_color);
 
             let title = match &item.subject.code {
                 Some(code) => format!("{} ({})", item.subject.name, code),
@@ -185,6 +246,10 @@ fn view_overview(app: &App) -> Element<'_, Message> {
             let card = container(
                 column![
                     row![
+                        container(Space::with_width(10).height(10))
+                            .width(Length::Fixed(10.0))
+                            .height(Length::Fixed(10.0))
+                            .style(theme::color_dot_style(dot_color)),
                         column![
                             text(title).size(16).color(theme::TEXT_PRIMARY),
                             text(format!(
@@ -198,25 +263,27 @@ fn view_overview(app: &App) -> Element<'_, Message> {
                         ]
                         .spacing(4)
                         .width(Length::Fill),
-                        container(text(status_label).size(12))
+                        container(text(status_label).size(11))
                             .padding([4, 10])
                             .style(theme::badge_style(status_color)),
                         button(text("Ver notas").size(13))
-                            .padding([7, 12])
-                            .style(button::primary)
+                            .padding([7, 14])
+                            .style(theme::primary_button)
                             .on_press_maybe((!app.busy).then_some(Message::OpenSubject(item.subject.id))),
-                        button(text("Excluir").size(13))
-                            .padding([7, 12])
-                            .style(button::danger)
+                        button(text("Excluir").size(12))
+                            .padding([7, 10])
+                            .style(theme::danger_button)
                             .on_press_maybe((!app.busy).then_some(Message::DeleteSubject(item.subject.id))),
                     ]
-                    .spacing(8)
+                    .spacing(10)
                     .align_y(Alignment::Center),
-                    progress_bar(0.0..=100.0, progress_pct as f32).height(6),
+                    progress_bar(0.0..=100.0, progress_pct as f32)
+                        .height(6)
+                        .style(theme::progress_bar_style(status_color)),
                 ]
                 .spacing(10),
             )
-            .padding(14)
+            .padding(16)
             .width(Length::Fill)
             .style(theme::card_style);
 
@@ -224,26 +291,19 @@ fn view_overview(app: &App) -> Element<'_, Message> {
         }
     }
 
-    let body = column![
-        header,
-        horizontal_rule(1),
-        column![
-            text("Semestres").size(16).color(theme::TEXT_PRIMARY),
-            semester_chips,
-        ]
-        .spacing(8),
-        new_semester_form,
-        new_subject_form,
-        text("Disciplinas cadastradas")
+    body = body.push(
+        text(format!("Disciplinas cadastradas ({})", app.subjects.len()))
             .size(18)
             .color(theme::TEXT_PRIMARY),
-        subjects_col,
-    ]
-    .spacing(16)
-    .padding(24)
-    .width(Length::Fill);
+    );
+    body = body.push(subjects_col);
 
-    scrollable(body)
+    let wrapper = container(body)
+        .padding(28)
+        .width(Length::Fill)
+        .center_x(Length::Fill);
+
+    scrollable(wrapper)
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
@@ -265,25 +325,27 @@ fn view_subject_detail<'a>(
 
     let header = row![
         button(text("← Voltar").size(13))
-            .padding([8, 12])
-            .style(button::secondary)
+            .padding([8, 14])
+            .style(theme::secondary_button)
             .on_press(Message::CloseSubjectDetail),
         column![
             text(title).size(24).color(theme::TEXT_PRIMARY),
-            text(format!("Média mínima de aprovação: {:.1}", subject.passing_grade))
-                .size(13)
-                .color(theme::TEXT_MUTED),
+            text(format!(
+                "Média mínima de aprovação: {:.1}",
+                subject.passing_grade
+            ))
+            .size(13)
+            .color(theme::TEXT_MUTED),
         ]
         .spacing(2)
         .width(Length::Fill),
-        container(text(status_label).size(13))
+        container(text(status_label).size(12))
             .padding([6, 12])
             .style(theme::badge_style(status_color)),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
 
-    // "Quanto falta para passar" card
     let headline = match summary.status {
         GradeStatus::NoAssessments => {
             "Cadastre avaliações abaixo para acompanhar sua média.".to_string()
@@ -328,7 +390,10 @@ fn view_subject_detail<'a>(
         metric_box("Acumulado", format!("{:.2}", summary.earned_points)),
         metric_box("Média parcial", current_avg_str),
         metric_box("Precisa no restante", needed_str),
-        metric_box("Mín / Máx", format!("{:.2} / {:.2}", summary.projected_minimum, summary.projected_maximum)),
+        metric_box(
+            "Mín / Máx",
+            format!("{:.2} / {:.2}", summary.projected_minimum, summary.projected_maximum)
+        ),
         metric_box(
             "Progresso",
             format!("{:.0}%", (summary.completed_weight * 100.0).clamp(0.0, 100.0))
@@ -346,16 +411,16 @@ fn view_subject_detail<'a>(
                 0.0..=100.0,
                 (summary.completed_weight * 100.0).clamp(0.0, 100.0) as f32
             )
-            .height(8),
+            .height(8)
+            .style(theme::progress_bar_style(status_color)),
             metrics_row,
         ]
-        .spacing(10),
+        .spacing(12),
     )
-    .padding(16)
+    .padding(18)
     .width(Length::Fill)
     .style(theme::tinted_card_style(status_color));
 
-    // Assessment tree
     let by_id: HashMap<Uuid, &Assessment> =
         detail.assessments.iter().map(|a| (a.id, a)).collect();
 
@@ -367,7 +432,7 @@ fn view_subject_detail<'a>(
                     .size(13)
                     .color(theme::TEXT_MUTED),
             )
-            .padding(14)
+            .padding(16)
             .width(Length::Fill)
             .style(theme::card_style),
         );
@@ -392,7 +457,7 @@ fn view_subject_detail<'a>(
                 container(
                     row![
                         column![
-                            text(&node.name).size(15).color(theme::TEXT_PRIMARY),
+                            text(&node.name).size(15).color(theme::ACCENT_GOLD),
                             text(format!(
                                 "{kind_str}  •  Peso local: {:.1}  •  Peso efetivo: {eff_pct:.1}%  •  Concluído: {completion_pct:.0}%  •  {partial_str}",
                                 node.weight
@@ -404,7 +469,7 @@ fn view_subject_detail<'a>(
                         .width(Length::Fill),
                         button(text("Excluir").size(12))
                             .padding([6, 10])
-                            .style(button::danger)
+                            .style(theme::danger_button)
                             .on_press_maybe(
                                 (!app.busy).then_some(Message::DeleteAssessment(node.assessment_id))
                             ),
@@ -451,19 +516,20 @@ fn view_subject_detail<'a>(
                     text_input("Nota", score_input_val)
                         .on_input(move |v| Message::AssessmentScoreInputChanged(aid, v))
                         .on_submit(Message::SaveAssessmentScore(aid))
-                        .padding(7)
-                        .width(Length::Fixed(84.0)),
+                        .style(theme::input_style)
+                        .padding(8)
+                        .width(Length::Fixed(86.0)),
                     button(text("Salvar").size(12))
-                        .padding([7, 10])
-                        .style(button::success)
+                        .padding([8, 12])
+                        .style(theme::success_button)
                         .on_press_maybe((!app.busy).then_some(Message::SaveAssessmentScore(aid))),
                     button(text("Limpar").size(12))
-                        .padding([7, 10])
-                        .style(button::secondary)
+                        .padding([8, 10])
+                        .style(theme::secondary_button)
                         .on_press_maybe((!app.busy).then_some(Message::ClearAssessmentScore(aid))),
                     button(text("Excluir").size(12))
-                        .padding([7, 10])
-                        .style(button::danger)
+                        .padding([8, 10])
+                        .style(theme::danger_button)
                         .on_press_maybe((!app.busy).then_some(Message::DeleteAssessment(aid))),
                 ]
                 .spacing(6)
@@ -474,7 +540,7 @@ fn view_subject_detail<'a>(
                         .spacing(10)
                         .align_y(Alignment::Center),
                 )
-                .padding(12)
+                .padding(13)
                 .width(Length::Fill)
                 .style(theme::card_style)
                 .into()
@@ -488,7 +554,6 @@ fn view_subject_detail<'a>(
         }
     }
 
-    // Custom assessment creation form
     let mut parent_options = vec![ParentAssessmentOption {
         id: None,
         label: "Raiz (sem grupo pai)".to_string(),
@@ -517,55 +582,64 @@ fn view_subject_detail<'a>(
             row![
                 text_input("Nome da avaliação (ex.: Prova Extra)", &app.new_assessment_name)
                     .on_input(Message::NewAssessmentNameChanged)
-                    .padding(8)
+                    .style(theme::input_style)
+                    .padding(9)
                     .width(Length::FillPortion(2)),
                 pick_list(
                     &AssessmentKindOption::ALL[..],
                     Some(app.new_assessment_kind),
                     Message::NewAssessmentKindChanged,
                 )
-                .padding(8)
+                .style(theme::pick_list_style)
+                .menu_style(theme::pick_list_menu_style)
+                .padding(9)
                 .width(Length::FillPortion(1)),
                 pick_list(
                     parent_options,
                     selected_parent,
                     Message::NewAssessmentParentChanged,
                 )
-                .padding(8)
+                .style(theme::pick_list_style)
+                .menu_style(theme::pick_list_menu_style)
+                .padding(9)
                 .width(Length::FillPortion(2)),
             ]
-            .spacing(8),
+            .spacing(10),
             row![
                 text_input("Peso (ex.: 20)", &app.new_assessment_weight)
                     .on_input(Message::NewAssessmentWeightChanged)
-                    .padding(8)
+                    .style(theme::input_style)
+                    .padding(9)
                     .width(Length::Fill),
                 text_input("Nota máxima (ex.: 10)", &app.new_assessment_max_score)
                     .on_input(Message::NewAssessmentMaxScoreChanged)
-                    .padding(8)
+                    .style(theme::input_style)
+                    .padding(9)
                     .width(Length::Fill),
                 text_input("Data (AAAA-MM-DD, opcional)", &app.new_assessment_due_date)
                     .on_input(Message::NewAssessmentDueDateChanged)
-                    .padding(8)
+                    .style(theme::input_style)
+                    .padding(9)
                     .width(Length::Fill),
             ]
-            .spacing(8),
+            .spacing(10),
             row![
                 text_input("Observações (opcional)", &app.new_assessment_notes)
                     .on_input(Message::NewAssessmentNotesChanged)
-                    .padding(8)
+                    .style(theme::input_style)
+                    .padding(9)
                     .width(Length::Fill),
                 button(text("Adicionar avaliação").size(13))
-                    .padding([9, 14])
-                    .style(button::primary)
+                    .padding([9, 16])
+                    .style(theme::primary_button)
                     .on_press_maybe((!app.busy).then_some(Message::CreateAssessment)),
             ]
-            .spacing(8)
+            .spacing(10)
             .align_y(Alignment::Center),
         ]
-        .spacing(10),
+        .spacing(12),
     )
-    .padding(16)
+    .padding(18)
     .width(Length::Fill)
     .style(theme::card_style);
 
@@ -573,15 +647,22 @@ fn view_subject_detail<'a>(
         header,
         horizontal_rule(1),
         pass_card,
-        text("Árvore de avaliações").size(18).color(theme::TEXT_PRIMARY),
+        text("Árvore de avaliações")
+            .size(18)
+            .color(theme::TEXT_PRIMARY),
         tree_col,
         new_assessment_form,
     ]
     .spacing(16)
-    .padding(24)
+    .max_width(1100.0)
     .width(Length::Fill);
 
-    scrollable(body)
+    let wrapper = container(body)
+        .padding(28)
+        .width(Length::Fill)
+        .center_x(Length::Fill);
+
+    scrollable(wrapper)
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
@@ -591,11 +672,11 @@ fn metric_box<'a>(label: &'a str, value: String) -> Element<'a, Message> {
     container(
         column![
             text(label).size(11).color(theme::TEXT_MUTED),
-            text(value).size(17).color(theme::TEXT_PRIMARY),
+            text(value).size(18).color(theme::TEXT_PRIMARY),
         ]
         .spacing(4),
     )
-    .padding([8, 12])
+    .padding([10, 12])
     .width(Length::Fill)
     .style(theme::card_style)
     .into()
