@@ -1,89 +1,256 @@
-# central-duck-studing
+<div align="center">
 
-Aplicação pessoal multiplataforma em **Rust** para organização acadêmica: gestão de semestres e disciplinas, calculadora hierárquica de notas e pesos, motor explicável de prioridade diária (**"O que fazer hoje"**) e cliente desktop nativo conectado a uma API REST na nuvem.
+<img src="crates/desktop/assets/duck-icon.png" alt="Logo Central Duck Studing" width="112" />
+
+# Central Duck Studing
+
+**Organizador acadêmico multiplataforma escrito 100% em Rust — com cliente desktop nativo, calculadora hierárquica de notas e motor explicável de prioridade diária.**
+
+[![CI](https://github.com/guilhermebalbuquerque/central-duck-studing/actions/workflows/ci.yml/badge.svg)](https://github.com/guilhermebalbuquerque/central-duck-studing/actions/workflows/ci.yml)
+![Rust](https://img.shields.io/badge/Rust-2021-18181B?style=flat-square&logo=rust&logoColor=white)
+![Axum](https://img.shields.io/badge/Axum-0.8-18181B?style=flat-square&logo=rust&logoColor=white)
+![SQLx](https://img.shields.io/badge/SQLx-0.8-18181B?style=flat-square&logo=postgresql&logoColor=white)
+![Iced](https://img.shields.io/badge/Iced-0.13-18181B?style=flat-square&logo=rust&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Neon_TLS-16A34A?style=flat-square&logo=postgresql&logoColor=white)
+![Plataformas](https://img.shields.io/badge/Desktop-Windows_%7C_Linux-2563EB?style=flat-square)
+
+[Funcionalidades](#funcionalidades) •
+[Interface](#interface--sistema-de-farol) •
+[Arquitetura](#arquitetura) •
+[API REST](#referência-rápida-da-api-rest) •
+[Início Rápido](#início-rápido) •
+[Segurança](#segurança-por-design) •
+[Roadmap](#roadmap)
+
+</div>
 
 ---
 
-## Principais Funcionalidades
+## Visão Geral
 
-- **Semestres e Disciplinas:** cadastro de períodos letivos, disciplinas, códigos, cores e nota mínima de aprovação (padrão `6.0`, configurável por disciplina).
-- **Calculadora Hierárquica de Notas e Pesos:** suporta árvores de avaliações (grupos e subavaliações com pesos relativos), incluindo presets prontos (SPTech com e sem Projeto) e modo totalmente customizado.
-- **Motor de Prioridade ("O que fazer hoje"):** classifica tarefas e provas pendentes por urgência de prazo, impacto na nota, risco na disciplina, esforço e destaque manual, com explicação clara de cada pontuação.
-- **Autenticação Segura & Sessões por Dispositivo:** registro/login com `Argon2id`, tokens de sessão opacos de 256 bits armazenados no cofre nativo do sistema operacional (`keyring`) e revogação individual por dispositivo.
+O **Central Duck Studing** nasceu para substituir planilhas frágeis e apps pesados por uma ferramenta rápida, clara e confiável para acompanhar o dia a dia da graduação.
+
+Em vez de empacotar um navegador inteiro com Electron, toda a stack — **domínio compartilhado, API REST e interface desktop** — é escrita em **Rust**, garantindo baixo consumo de memória, segurança de ponta a ponta e regras acadêmicas idênticas entre cliente e servidor.
+
+| Pilar | Como funciona |
+| :--- | :--- |
+| **Foco no que importa hoje** | Motor explicável (`rank_tasks`) ordena provas, projetos e entregas por prazo, peso na nota, risco na disciplina, esforço e destaque manual. |
+| **Cálculo hierárquico real** | Suporta árvores de avaliações com grupos e subavaliações ponderadas (presets SPTech e modo totalmente livre). |
+| **Desktop nativo leve** | Interface minimalista em **`iced` 0.13** para **Windows** e **Linux**, com temas **Escuro Grafite** e **Claro Papel** salvos no cofre do SO. |
+| **Nuvem gratuita e segura** | API **Axum + SQLx** em container Docker não-root no **Render**, conectada via TLS obrigatório ao **PostgreSQL no Neon**. |
+
+---
+
+## Interface & Sistema de Farol
+
+A interface foi desenhada com estética **minimalista neutra** para leitura rápida sem ruído visual, destacando urgências apenas por meio do **Farol Semáforo**:
+
+- **Vermelho** — prazo atrasado/crítico ou disciplina abaixo da média com risco alto.
+- **Amarelo** — entrega próxima ou disciplina em faixa de atenção.
+- **Verde** — situação confortável, tarefa em dia ou aprovação encaminhada.
+- **Alternância de Tema** — **Modo Escuro Grafite** e **Modo Claro Papel** persistidos automaticamente no cofre do sistema operacional (`keyring`).
+
+> [!TIP]
+> **Capturas de tela:** a pasta [`docs/screenshots/`](docs/screenshots/README.md) já está preparada para receber os prints da interface (`dark-mode.png`, `light-mode.png` e `subjects-grades.png`). Assim que adicionar os arquivos, basta descomentar a tabela abaixo neste README.
+
+<!--
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/dark-mode.png" alt="Painel Hoje - Modo Escuro Grafite" />
+      <br />
+      <sub><b>Modo Escuro Grafite</b> — Painel "O que fazer hoje" com farol semáforo</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/light-mode.png" alt="Painel Hoje - Modo Claro Papel" />
+      <br />
+      <sub><b>Modo Claro Papel</b> — Alternância instantânea salva no cofre do SO</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <img src="docs/screenshots/subjects-grades.png" alt="Disciplinas e Calculadora Hierárquica de Notas" />
+      <br />
+      <sub><b>Disciplinas & Notas</b> — Árvore ponderada hierárquica e média necessária</sub>
+    </td>
+  </tr>
+</table>
+-->
+
+---
+
+## Funcionalidades
+
+### 1. Painel "O que fazer hoje" (Prioridade Explicável)
+- Ranking automático de tarefas e provas pendentes baseado em **5 critérios transparentes**:
+  1. **Urgência de prazo** (atrasadas, vence hoje, próximos 7 dias, longo prazo)
+  2. **Impacto na nota** (peso da avaliação vinculada)
+  3. **Risco na disciplina** (distância em relação à nota mínima de aprovação)
+  4. **Esforço estimado** (`1` a `5`)
+  5. **Destaque manual** (`manual_boost`) para priorização pontual
+- Cada item explica por que está no topo da fila, exibindo prazos convertidos para o **fuso horário local**.
+
+### 2. Calculadora Hierárquica de Notas e Pesos
+- Modela regras acadêmicas em árvore (`assessments.parent_id`), calculando média atual, projeção máxima, status de aprovação e **nota necessária nas avaliações restantes** (nota mínima padrão `6.0`, configurável por disciplina).
+- Inclui presets prontos e suporte a regras futuras:
+  - **`TechnicalWithProject`**: `Continuadas (40%)` → `AC1 (25%)`, `AC2 (35%)`, `AC3 (40%)` (cada uma com `Entregas 30%`, `Integrada 30%`, `Prática 40%`) + `Projeto Individual + Grupo (60%)`.
+  - **`TechnicalContinuadasOnly`**: `AC1 (25%)`, `AC2 (35%)`, `AC3 (40%)` com as mesmas subavaliações ponderadas.
+  - **`Custom`**: estrutura totalmente flexível para novas grades curriculares.
+
+### 3. Gestão Acadêmica & Sessões Multi-Dispositivo
+- CRUD completo de **semestres**, **disciplinas** (com código, cor e nota mínima), **avaliações** e **tarefas**, com busca rápida e formulários recolhíveis.
+- Login com sessões revogáveis individualmente por dispositivo e tratamento amigável de *cold start* da API no plano gratuito do Render.
 
 ---
 
 ## Arquitetura
 
-```text
-[Desktop Windows / Linux]          [Render - Docker Free]           [Neon - Free Tier]
-  crates/desktop (iced)   --HTTPS-->  crates/server (Axum)  --TLS-->    PostgreSQL
-    + OS keyring                        + SQLx 0.8                     (sslmode=require)
+```mermaid
+flowchart LR
+    Desktop["Cliente Desktop Nativo<br/>Windows & Linux<br/>iced 0.13 + OS keyring"]
+    API["API REST (Render Free)<br/>Rust + Axum 0.8 + SQLx 0.8<br/>Docker non-root (appuser)"]
+    DB[("PostgreSQL (Neon Free)<br/>TLS obrigatório<br/>sslmode=require")]
+
+    Desktop -- "HTTPS + Bearer Token (256-bit)" --> API
+    API -- "SQLx Runtime Queries (TLS)" --> DB
 ```
 
-### Estrutura do Workspace
+### Estrutura do Cargo Workspace
 
 | Caminho | Responsabilidade |
 | :--- | :--- |
-| `crates/shared` | Modelos de domínio (`Semester`, `Subject`, `Assessment`, `Task`), DTOs da API, presets acadêmicos, motor de cálculo hierárquico de notas/pesos e motor de prioridade (`rank_tasks`). |
-| `crates/server` | API REST em **Axum 0.8** + **SQLx 0.8**, migrations automáticas em SQL, autenticação `Argon2id` + SHA-256, rate limit, cabeçalhos de segurança e isolamento estrito por `user_id`. |
-| `crates/desktop` | Cliente desktop nativo em **`iced` 0.13** para Windows e Linux, comunicação HTTPS com `reqwest` e persistência de token no cofre do SO via `keyring`. |
-| `Dockerfile` / `.dockerignore` | Build multi-stage otimizado da API (`crates/server`) com imagem runtime `debian:bookworm-slim` rodando como usuário não-root (`appuser`). |
-| `render.yaml` | Blueprint do **Render** para deploy gratuito da API com healthcheck em `/health`. |
-| [`docs/SETUP_DEPLOY.md`](docs/SETUP_DEPLOY.md) | Guia passo a passo completo para Neon, Render, build no Linux/Windows, troubleshooting e checklist de segurança. |
+| [`crates/shared`](crates/shared) | Modelos de domínio (`Semester`, `Subject`, `Assessment`, `Task`), DTOs, presets acadêmicos, motor de cálculo hierárquico de notas e motor de prioridade (`rank_tasks`). |
+| [`crates/server`](crates/server) | API REST em **Axum 0.8** + **SQLx 0.8**, migrations automáticas em SQL, autenticação `Argon2id` + SHA-256, rate limit, headers de segurança, isolamento por `user_id` e utilitário `seed_moodle`. |
+| [`crates/desktop`](crates/desktop) | Cliente desktop nativo em **`iced` 0.13** (Windows/Linux), ícone embutido (`build.rs` + `duck-icon`), cliente HTTPS (`reqwest`) e persistência segura no cofre do SO (`keyring`). |
+| [`Dockerfile`](Dockerfile) / [`.dockerignore`](.dockerignore) | Build multi-stage otimizado da API com imagem runtime `debian:bookworm-slim` rodando como usuário não-root (`appuser`). |
+| [`render.yaml`](render.yaml) | Blueprint do **Render** para deploy gratuito da API com healthcheck automático em `/health`. |
+| [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Pipeline de CI no GitHub Actions validando `cargo check --workspace --all-targets` e `cargo test --workspace` em Ubuntu. |
+| [`docs/SETUP_DEPLOY.md`](docs/SETUP_DEPLOY.md) | Guia operacional completo: Neon, Render, dependências Linux/Windows, troubleshooting e checklist de segurança. |
 
 ---
 
-## Variáveis de Ambiente
+## Referência Rápida da API REST
 
-Use [`.env.example`](.env.example) como modelo (nunca commite o arquivo `.env` real).
+<details>
+<summary><strong>Clique para expandir todos os endpoints da API (<code>/health</code> e <code>/api/v1/*</code>)</strong></summary>
+
+<br />
+
+| Grupo | Método | Rota | Descrição |
+| :--- | :--- | :--- | :--- |
+| **Saúde** | `GET` | `/health` | Healthcheck da API (`{"status":"ok"}`) usado pelo Render. |
+| **Auth** | `POST` | `/api/v1/auth/register` | Cria conta (`Argon2id`, senha >= 10 caracteres, rate limited). |
+| **Auth** | `POST` | `/api/v1/auth/login` | Autentica usuário e emite token de sessão por dispositivo. |
+| **Auth** | `POST` | `/api/v1/auth/logout` | Revoga a sessão atual. |
+| **Auth** | `GET` | `/api/v1/auth/me` | Retorna dados do usuário autenticado. |
+| **Sessões** | `GET` | `/api/v1/auth/sessions` | Lista sessões ativas do usuário autenticado. |
+| **Sessões** | `DELETE` | `/api/v1/auth/sessions/{id}` | Revoga uma sessão específica por ID. |
+| **Semestres** | `GET` / `POST` | `/api/v1/semesters` | Lista ou cria semestres letivos. |
+| **Semestres** | `PATCH` / `DELETE` | `/api/v1/semesters/{id}` | Atualiza (incluindo semestre ativo) ou remove semestre. |
+| **Disciplinas** | `GET` / `POST` | `/api/v1/subjects` | Lista ou cria disciplinas (com suporte a presets de avaliação). |
+| **Disciplinas** | `PATCH` / `DELETE` | `/api/v1/subjects/{id}` | Atualiza ou remove disciplina. |
+| **Avaliações** | `GET` | `/api/v1/subjects/{subject_id}/assessments` | Lista árvore de avaliações e cálculo consolidado de notas. |
+| **Avaliações** | `POST` | `/api/v1/assessments` | Adiciona avaliação ou grupo na hierarquia. |
+| **Avaliações** | `PATCH` | `/api/v1/assessments/{id}/score` | Lança ou atualiza a nota de uma avaliação. |
+| **Avaliações** | `PATCH` / `DELETE` | `/api/v1/assessments/{id}` | Edita metadados/peso ou remove avaliação. |
+| **Tarefas** | `GET` / `POST` | `/api/v1/tasks` | Lista ou cria tarefas/provas/entregas. |
+| **Tarefas** | `PATCH` / `DELETE` | `/api/v1/tasks/{id}` | Atualiza status, prazo, descrição, esforço ou remove tarefa. |
+| **Painel Hoje** | `GET` | `/api/v1/today` | Retorna resumo das disciplinas e fila priorizada do dia. |
+
+</details>
+
+---
+
+## Início Rápido
+
+### Pré-requisitos
+- **Rust toolchain** estável (`rustup` / `cargo`)
+- Banco **PostgreSQL** (recomendado: [Neon Free Tier](https://neon.tech) com `sslmode=require`)
+- No **Linux**, bibliotecas de sistema para `iced` e `keyring` (veja os comandos prontos para `apt` / `dnf` em [`docs/SETUP_DEPLOY.md`](docs/SETUP_DEPLOY.md))
+
+### 1. Configurar variáveis de ambiente
+
+Copie [`.env.example`](.env.example) para `.env` na raiz do projeto e preencha sua `DATABASE_URL`:
+
+```bash
+cp .env.example .env
+```
 
 | Variável | Componente | Padrão | Descrição |
 | :--- | :--- | :--- | :--- |
 | `DATABASE_URL` | `server` | *(obrigatória)* | Connection string do PostgreSQL no Neon com `?sslmode=require`. |
 | `SERVER_HOST` | `server` | `0.0.0.0` | Endereço de bind do servidor HTTP. |
-| `PORT` / `SERVER_PORT` | `server` | `8080` | Porta HTTP (`PORT`, injetada pelo Render, tem prioridade sobre `SERVER_PORT`). |
-| `SESSION_TTL_DAYS` | `server` | `30` | Validade das sessões por dispositivo em dias (entre `1` e `365`). |
+| `PORT` / `SERVER_PORT` | `server` | `8080` | Porta HTTP (`PORT`, injetada pelo Render, tem prioridade). |
+| `SESSION_TTL_DAYS` | `server` | `30` | Validade das sessões por dispositivo em dias (`1` a `365`). |
 | `RUST_LOG` | `server` | `info,server=debug` | Filtro de logs (`tracing-subscriber`). |
-| `API_BASE_URL` | `desktop` | `http://127.0.0.1:8080` | URL base da API (em produção, use `https://<seu-servico>.onrender.com`). |
+| `API_BASE_URL` | `desktop` | `http://127.0.0.1:8080` | URL base da API (em produção: `https://<seu-servico>.onrender.com`). |
 
----
+> [!CAUTION]
+> **Nunca** commite o arquivo `.env` real nem exponha `DATABASE_URL` em logs, prints ou variáveis do cliente desktop. Somente o servidor (`crates/server`) se conecta ao banco.
 
-## Comandos Rápidos
+### 2. Testar e executar localmente
 
 ```bash
-# 1. Executar todos os testes do workspace
+# 1. Validar compilação e rodar toda a suíte de testes
+cargo check --workspace --all-targets
 cargo test --workspace
 
-# 2. Subir a API localmente (requer .env configurado com DATABASE_URL)
+# 2. Subir a API REST localmente (executa migrations automaticamente)
 cargo run -p server
 
 # 3. Verificar saúde da API
 curl http://127.0.0.1:8080/health
 
-# 4. Rodar o cliente desktop (apontando para API local ou Render)
+# 4. Abrir o cliente desktop nativo
 cargo run -p desktop
+```
 
-# 5. Build e execução local via Docker
+### 3. Executar via Docker
+
+```bash
 docker build -t central-duck-studing-api .
 docker run --rm -p 8080:8080 --env-file .env central-duck-studing-api
 ```
 
----
-
-## Deploy na Nuvem e Instalação (Linux & Windows)
-
-Consulte o guia operacional completo em **[`docs/SETUP_DEPLOY.md`](docs/SETUP_DEPLOY.md)** para:
-- Criar o banco PostgreSQL gratuito no **Neon** e configurar `.env`;
-- Subir a API no **Render** usando `render.yaml` e `Dockerfile`;
-- Instalar as dependências de sistema no **Linux** (`apt` / `dnf`) e compilar no **Windows** (incluindo troubleshooting do Smart App Control `os error 4551` e WSL2);
-- Conferir o **checklist de segurança** antes de colocar em uso diário.
+Para deploy completo no **Neon + Render** e troubleshooting no Windows/Linux, consulte **[`docs/SETUP_DEPLOY.md`](docs/SETUP_DEPLOY.md)**.
 
 ---
 
-## Princípios de Segurança
+## Segurança por Design
 
-- O cliente desktop nunca acessa o banco de dados diretamente; somente o servidor lê `DATABASE_URL`.
-- Tráfego protegido por HTTPS (cliente ↔ Render) e TLS obrigatório `sslmode=require` (Render ↔ Neon).
-- Senhas armazenadas com hash **Argon2id**; tokens de sessão (256 bits) armazenados apenas como hash **SHA-256** no banco e guardados no cofre do SO (`keyring`) no desktop.
-- Isolamento rigoroso por `user_id` em todas as consultas autenticadas, rate limit em autenticação, limite de corpo HTTP (256 KB), cabeçalhos de segurança (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`) e execução do container como usuário não-root (`appuser`).
+| Camada | Mecanismo Implementado |
+| :--- | :--- |
+| **Isolamento de Banco** | O cliente desktop nunca acessa o PostgreSQL diretamente; apenas a API possui `DATABASE_URL`. |
+| **Transporte** | HTTPS entre cliente e Render; TLS obrigatório (`sslmode=require`) entre Render e Neon (`native-tls` no Windows, `rustls` no Linux/Docker). |
+| **Senhas** | Hash **Argon2id** com validação mínima de 10 caracteres. |
+| **Sessões** | Tokens opacos aleatórios de **256 bits** (`OsRng`) armazenados apenas como hash **SHA-256** no banco e guardados no cofre nativo do SO (`keyring`). |
+| **Autorização** | Extrator `AuthUser` obrigatório em todas as rotas privadas com filtragem estrita por `user_id` em cada query SQL. |
+| **Proteção HTTP** | Rate limit em login/registro (`10 req / 15 min`), limite de corpo (`256 KB`), mensagens genéricas (sem vazar SQL/stack trace) e headers `nosniff`, `DENY`, `no-referrer` e `no-store`. |
+| **Container** | Execução em runtime `debian:bookworm-slim` com usuário sem privilégios (`appuser`). |
+
+---
+
+## Testes & Integração Contínua
+
+O workspace possui testes automatizados em todos os 3 crates, executados automaticamente a cada push/PR via [GitHub Actions](.github/workflows/ci.yml):
+
+- **`crates/shared` (9 testes):** matemática exata dos presets SPTech, proteção contra ciclos na árvore de avaliações, casos extremos de aprovação/reprovação e ranking explicável de prioridades.
+- **`crates/server` (5 testes):** Argon2id, determinismo de tokens/hashes SHA-256, validação de credenciais, rate limiter isolado por chave e precedência de `PORT`.
+- **`crates/desktop` (6 testes):** decodificação do ícone embutido, estados do farol semáforo, parsing seguro de cores/decimais e **teste de regressão de glifos Unicode** para garantir renderização limpa sem caixas quebradas (`□`).
+
+---
+
+## Roadmap
+
+### v1 — Fundação & Desktop Nativo (Concluído)
+- [x] Domínio compartilhado em Rust (`shared`) com calculadora hierárquica de notas e motor explicável de prioridade
+- [x] API REST segura (`Axum 0.8` + `SQLx 0.8`) com Argon2id, sessões revogáveis e deploy gratuito (Neon + Render)
+- [x] Cliente desktop nativo (`iced 0.13`) para Windows e Linux com cofre do SO (`keyring`)
+- [x] Redesign minimalista com **Modo Escuro Grafite / Modo Claro Papel**, **Farol Semáforo** e ícone próprio
+- [x] Pipeline de CI no GitHub Actions com suíte automatizada nos 3 crates
+
+### v2+ — Expansão Planejada
+- [ ] Adicionar capturas de tela da interface em `docs/screenshots/`
+- [ ] Aplicativo mobile consumindo a mesma API REST
+- [ ] Bloco opcional de rotina diária e temporizador Pomodoro integrado às tarefas
+- [ ] Exportação de resumo do semestre e alertas/lembretes configuráveis
