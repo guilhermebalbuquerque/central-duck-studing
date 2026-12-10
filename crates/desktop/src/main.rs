@@ -5,7 +5,7 @@ mod ui;
 use std::collections::{HashMap, HashSet};
 
 use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, image, row, text, Space,
+    button, column, container, horizontal_space, image, row, text, Space,
 };
 use iced::{Alignment, Element, Length, Size, Task, Theme};
 use shared::dto::{
@@ -76,6 +76,7 @@ pub struct App {
 
     // Auth form
     pub(crate) auth_mode: AuthMode,
+    pub(crate) theme_is_light: bool,
     pub(crate) show_server_config: bool,
     pub(crate) server_url_input: String,
     pub(crate) email_input: String,
@@ -151,6 +152,7 @@ pub enum Message {
 
     // Navigation & global actions
     SelectTab(Tab),
+    ToggleTheme,
     RefreshAll,
     DismissBanner,
 
@@ -224,6 +226,7 @@ impl App {
     fn new() -> (Self, Task<Message>) {
         let server_url = storage::initial_api_base_url();
         let device_name = storage::default_device_name();
+        let theme_is_light = storage::load_theme_is_light();
 
         let mut app = Self {
             screen: Screen::Auth,
@@ -237,6 +240,7 @@ impl App {
             info_message: None,
 
             auth_mode: AuthMode::Login,
+            theme_is_light,
             show_server_config: false,
             server_url_input: server_url.clone(),
             email_input: String::new(),
@@ -320,17 +324,21 @@ impl App {
 
     fn title(&self) -> String {
         match self.screen {
-            Screen::RestoringSession | Screen::Auth => "Central Duck Studing — Entrar".to_string(),
+            Screen::RestoringSession | Screen::Auth => "Central Duck Studing - Entrar".to_string(),
             Screen::Main => match self.active_tab {
-                Tab::Today => "Central Duck Studing — Hoje (Foco)".to_string(),
-                Tab::Subjects => "Central Duck Studing — Disciplinas & Notas".to_string(),
-                Tab::Tasks => "Central Duck Studing — Todas as Tarefas".to_string(),
+                Tab::Today => "Central Duck Studing - Hoje".to_string(),
+                Tab::Subjects => "Central Duck Studing - Disciplinas".to_string(),
+                Tab::Tasks => "Central Duck Studing - Tarefas".to_string(),
             },
         }
     }
 
     fn theme(&self) -> Theme {
-        Theme::Dark
+        if self.theme_is_light {
+            Theme::Light
+        } else {
+            Theme::Dark
+        }
     }
 
     fn begin_requests(&mut self, count: usize, message: impl Into<String>) {
@@ -683,6 +691,12 @@ impl App {
                 if tab != Tab::Subjects {
                     self.opened_subject = None;
                 }
+                Task::none()
+            }
+
+            Message::ToggleTheme => {
+                self.theme_is_light = !self.theme_is_light;
+                storage::save_theme_is_light(self.theme_is_light);
                 Task::none()
             }
 
@@ -1466,6 +1480,8 @@ impl App {
     }
 
     fn view_main(&self) -> Element<'_, Message> {
+        let p = theme::palette_from_flag(self.theme_is_light);
+
         let user_label = match &self.current_user {
             Some(user) => user
                 .display_name
@@ -1503,25 +1519,46 @@ impl App {
             });
 
         let nav_today = nav_item(
-            "Hoje (Foco)",
+            "Hoje",
             Some(pending_count),
             self.active_tab == Tab::Today,
             Tab::Today,
+            p,
         );
 
         let nav_subjects = nav_item(
-            "Disciplinas & Notas",
+            "Disciplinas",
             Some(self.subjects.len()),
             self.active_tab == Tab::Subjects,
             Tab::Subjects,
+            p,
         );
 
         let nav_tasks = nav_item(
-            "Todas as Tarefas",
+            "Tarefas",
             Some(self.tasks.len()),
             self.active_tab == Tab::Tasks,
             Tab::Tasks,
+            p,
         );
+
+        let theme_btn_label = if self.theme_is_light {
+            "Modo Escuro"
+        } else {
+            "Modo Claro"
+        };
+        let theme_btn = button(
+            row![
+                horizontal_space(),
+                text(theme_btn_label).size(12),
+                horizontal_space()
+            ]
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 12])
+        .width(Length::Fill)
+        .style(theme::secondary_button)
+        .on_press(Message::ToggleTheme);
 
         let refresh_btn = button(
             row![
@@ -1531,32 +1568,33 @@ impl App {
                 } else {
                     "Sincronizar"
                 })
-                .size(13),
+                .size(12),
                 horizontal_space()
             ]
             .align_y(Alignment::Center),
         )
-        .padding([10, 12])
+        .padding([8, 12])
         .width(Length::Fill)
         .style(theme::secondary_button)
         .on_press_maybe((!self.busy).then_some(Message::RefreshAll));
 
         let logout_btn = button(
-            row![horizontal_space(), text("Sair").size(13), horizontal_space()]
+            row![horizontal_space(), text("Sair").size(12), horizontal_space()]
                 .align_y(Alignment::Center),
         )
-        .padding([10, 12])
+        .padding([8, 12])
         .width(Length::Fill)
         .style(theme::danger_button)
         .on_press_maybe((!self.busy).then_some(Message::LogoutPressed));
 
         let brand = row![
-            image(ui::app_logo_handle()).width(36).height(36),
+            image(ui::app_logo_handle()).width(32).height(32),
             column![
                 text("Central Duck")
-                    .size(18)
-                    .color(theme::TEXT_PRIMARY),
-                text("Studing").size(12).color(theme::ACCENT_GOLD),
+                    .size(16)
+                    .font(theme::font_bold())
+                    .color(p.text_primary),
+                text("Studing").size(11).color(p.text_muted),
             ]
             .spacing(1),
         ]
@@ -1567,31 +1605,33 @@ impl App {
             column![
                 brand,
                 Space::with_height(6),
-                container(
-                    column![
-                        text(user_label).size(14).color(theme::TEXT_PRIMARY),
-                        text(user_email).size(11).color(theme::TEXT_MUTED),
-                        text(server_label).size(10).color(theme::TEXT_MUTED),
-                    ]
-                    .spacing(3),
-                )
-                .padding(12)
-                .width(Length::Fill)
-                .style(theme::card_style),
-                horizontal_rule(1),
                 nav_today,
                 nav_subjects,
                 nav_tasks,
                 Space::with_height(Length::Fill),
-                horizontal_rule(1),
+                container(
+                    column![
+                        text(user_label)
+                            .size(13)
+                            .font(theme::font_semibold())
+                            .color(p.text_primary),
+                        text(user_email).size(11).color(p.text_muted),
+                        text(server_label).size(10).color(p.text_muted),
+                    ]
+                    .spacing(2),
+                )
+                .padding(10)
+                .width(Length::Fill)
+                .style(theme::card_style),
+                theme_btn,
                 refresh_btn,
                 logout_btn,
             ]
-            .spacing(8)
-            .padding(18)
+            .spacing(7)
+            .padding(16)
             .height(Length::Fill),
         )
-        .width(Length::Fixed(255.0))
+        .width(Length::Fixed(232.0))
         .height(Length::Fill)
         .style(theme::sidebar_style);
 
@@ -1599,10 +1639,10 @@ impl App {
 
         if self.busy && !self.busy_message.is_empty() {
             right_col = right_col.push(
-                container(text(&self.busy_message).size(13).color(theme::ACCENT_BLUE))
+                container(text(&self.busy_message).size(12).color(p.farol_yellow))
                     .padding([8, 20])
                     .width(Length::Fill)
-                    .style(theme::tinted_card_style(theme::ACCENT_BLUE)),
+                    .style(theme::banner_style(theme::Farol::Yellow)),
             );
         }
 
@@ -1611,11 +1651,11 @@ impl App {
                 container(
                     row![
                         text(err)
-                            .size(13)
-                            .color(theme::ACCENT_RED)
+                            .size(12)
+                            .color(p.farol_red)
                             .width(Length::Fill),
                         button(text("Fechar").size(12))
-                            .padding([4, 10])
+                            .padding([4, 8])
                             .style(theme::ghost_button)
                             .on_press(Message::DismissBanner),
                     ]
@@ -1624,7 +1664,7 @@ impl App {
                 )
                 .padding([8, 20])
                 .width(Length::Fill)
-                .style(theme::tinted_card_style(theme::ACCENT_RED)),
+                .style(theme::banner_style(theme::Farol::Red)),
             );
         }
 
@@ -1633,11 +1673,11 @@ impl App {
                 container(
                     row![
                         text(info)
-                            .size(13)
-                            .color(theme::ACCENT_GREEN)
+                            .size(12)
+                            .color(p.farol_green)
                             .width(Length::Fill),
                         button(text("Fechar").size(12))
-                            .padding([4, 10])
+                            .padding([4, 8])
                             .style(theme::ghost_button)
                             .on_press(Message::DismissBanner),
                     ]
@@ -1646,7 +1686,7 @@ impl App {
                 )
                 .padding([8, 20])
                 .width(Length::Fill)
-                .style(theme::tinted_card_style(theme::ACCENT_GREEN)),
+                .style(theme::banner_style(theme::Farol::Green)),
             );
         }
 
@@ -1675,22 +1715,19 @@ fn nav_item<'a>(
     count: Option<usize>,
     active: bool,
     tab: Tab,
+    p: theme::Palette,
 ) -> Element<'a, Message> {
     let mut content = row![text(label).size(14).width(Length::Fill)].align_y(Alignment::Center);
     if let Some(n) = count {
         content = content.push(
-            container(text(n.to_string()).size(11))
-                .padding([2, 8])
-                .style(theme::badge_style(if active {
-                    theme::ACCENT_GOLD
-                } else {
-                    theme::TEXT_MUTED
-                })),
+            text(n.to_string())
+                .size(12)
+                .color(if active { p.text_primary } else { p.text_muted }),
         );
     }
 
     button(content)
-        .padding([11, 14])
+        .padding([10, 12])
         .width(Length::Fill)
         .style(theme::nav_button_style(active))
         .on_press(Message::SelectTab(tab))

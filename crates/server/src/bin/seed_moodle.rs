@@ -244,30 +244,31 @@ async fn main() {
         }
     }
 
-    // 3. Inserir as 2 tarefas do Moodle (sem duplicar por título)
-    // 10/12/2026 00:00 BRT (-03:00) -> 2026-12-10 03:00:00 UTC
+    // 3. Inserir/atualizar as 2 tarefas do Moodle (sem duplicar por título)
     // 10/12/2026 23:59 BRT (-03:00) -> 2026-12-11 02:59:00 UTC
     let tasks = [
         (
             "Entrega imagens",
             calc_subject_id,
             "delivery",
+            "done",
             2_i16,
-            utc_datetime(2026, 12, 10, 3, 0),
+            utc_datetime(2026, 12, 11, 2, 59),
             "Aberto: quinta-feira, 3 dez. 2026, 00:00\n\
-             Vencimento: quinta-feira, 10 dez. 2026, 00:00\n\n\
+             Vencimento: quinta-feira, 10 dez. 2026, 23:59\n\n\
              Coloque no nome da imagem os títulos do prompt:\n\
-             • Gere uma imagem de uma nova vila do Club Penguin → Club_Penguin\n\
-             • Gere uma imagem de uma nova vila do Habbo Hotel → Habbo_Hotel\n\
-             • Não gere um elefante rosa de saia → Elefante\n\
-             • Gere uma imagem do final do filme Vingadores Doomsday → Vingadores\n\
-             • Crie uma imagem de uma casa de Lego → Casa_Lego\n\
-             • Gere uma imagem do Geraldo, dono do Amigo Pet → Amigo_Pet",
+             - Gere uma imagem de uma nova vila do Club Penguin -> Club_Penguin\n\
+             - Gere uma imagem de uma nova vila do Habbo Hotel -> Habbo_Hotel\n\
+             - Não gere um elefante rosa de saia -> Elefante\n\
+             - Gere uma imagem do final do filme Vingadores Doomsday -> Vingadores\n\
+             - Crie uma imagem de uma casa de Lego -> Casa_Lego\n\
+             - Gere uma imagem do Geraldo, dono do Amigo Pet -> Amigo_Pet",
         ),
         (
             "Atividade 21 - Desafio Yu-Gi-Oh!",
             lp_subject_id,
             "delivery",
+            "todo",
             4_i16,
             utc_datetime(2026, 12, 11, 2, 59),
             "Vencimento: quinta-feira, 10 dez. 2026, 23:59\n\
@@ -281,7 +282,8 @@ async fn main() {
     ];
 
     let mut created_tasks = 0usize;
-    for (title, subject_id, kind, effort, due_at, description) in tasks {
+    let mut updated_tasks = 0usize;
+    for (title, subject_id, kind, status, effort, due_at, description) in tasks {
         let existing_task =
             sqlx::query("SELECT id FROM tasks WHERE user_id = $1 AND title = $2 LIMIT 1")
                 .bind(user_id)
@@ -290,13 +292,39 @@ async fn main() {
                 .await
                 .expect("Erro ao consultar tarefa");
 
-        if existing_task.is_none() {
+        if let Some(row) = existing_task {
+            let task_id: Uuid = row.try_get("id").expect("id inválido");
+            if status == "done" {
+                sqlx::query(
+                    "UPDATE tasks SET description = $1, due_at = $2, status = 'done' WHERE id = $3 AND user_id = $4",
+                )
+                .bind(description)
+                .bind(due_at)
+                .bind(task_id)
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await
+                .expect("Erro ao atualizar tarefa concluída");
+            } else {
+                sqlx::query(
+                    "UPDATE tasks SET description = $1, due_at = $2 WHERE id = $3 AND user_id = $4",
+                )
+                .bind(description)
+                .bind(due_at)
+                .bind(task_id)
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await
+                .expect("Erro ao atualizar descrição/prazo da tarefa");
+            }
+            updated_tasks += 1;
+        } else {
             sqlx::query(
                 r#"
                 INSERT INTO tasks
                     (id, user_id, subject_id, assessment_id, title, description, kind, status, due_at, effort, manual_boost)
                 VALUES
-                    ($1, $2, $3, NULL, $4, $5, $6, 'todo', $7, $8, 0)
+                    ($1, $2, $3, NULL, $4, $5, $6, $7, $8, $9, 0)
                 "#,
             )
             .bind(Uuid::new_v4())
@@ -305,6 +333,7 @@ async fn main() {
             .bind(title)
             .bind(description)
             .bind(kind)
+            .bind(status)
             .bind(due_at)
             .bind(effort)
             .execute(&mut *tx)
@@ -317,6 +346,6 @@ async fn main() {
     tx.commit().await.expect("Erro ao confirmar transação");
 
     println!(
-        "Seed Moodle concluído com sucesso! Semestre 2026/2 ativo | Disciplinas criadas agora: {created_subjects} | Tarefas criadas agora: {created_tasks}"
+        "Seed Moodle concluído com sucesso! Semestre 2026/2 ativo | Disciplinas criadas: {created_subjects} | Tarefas criadas: {created_tasks} | Tarefas atualizadas: {updated_tasks}"
     );
 }

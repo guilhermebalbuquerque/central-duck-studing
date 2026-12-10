@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use chrono::Utc;
 use iced::widget::{
     button, column, container, horizontal_rule, horizontal_space, pick_list, row, scrollable, text,
     text_input, Column, Row, Space,
@@ -9,13 +10,16 @@ use shared::models::TaskStatus;
 use uuid::Uuid;
 
 use crate::ui::{
-    format_datetime_br, next_task_status, next_task_status_action_label, parse_hex_color,
-    preview_description, task_kind_color, task_kind_label, task_status_color, task_status_label,
-    theme, EffortOption, SubjectOption, TaskFilter, TaskKindOption,
+    farol_indicator, format_datetime_br, next_task_status, next_task_status_action_label,
+    parse_hex_color, preview_description, task_farol, task_kind_label, task_status_label, theme,
+    EffortOption, SubjectOption, TaskFilter, TaskKindOption,
 };
 use crate::{App, Message};
 
 pub fn view(app: &App) -> Element<'_, Message> {
+    let p = theme::palette_from_flag(app.theme_is_light);
+    let now = Utc::now();
+
     let new_btn_label = if app.show_new_task_form {
         "Fechar formulário"
     } else {
@@ -24,15 +28,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let header = row![
         column![
-            text("Todas as Tarefas").size(26).color(theme::TEXT_PRIMARY),
-            text("Busque, filtre e gerencie provas, entregas e estudos")
+            text("Tarefas")
+                .size(26)
+                .font(theme::font_bold())
+                .color(p.text_primary),
+            text("Cadastre entregas, provas e estudos e acompanhe o farol de prazo")
                 .size(13)
-                .color(theme::TEXT_MUTED),
+                .color(p.text_muted),
         ]
         .spacing(4)
         .width(Length::Fill),
-        button(text(new_btn_label).size(13))
-            .padding([9, 16])
+        button(text(new_btn_label).size(12))
+            .padding([8, 14])
             .style(theme::primary_button)
             .on_press(Message::ToggleNewTaskForm),
     ]
@@ -47,10 +54,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let mut subject_colors: HashMap<Uuid, Color> = HashMap::new();
     for item in &app.subjects {
         subject_names.insert(item.subject.id, item.subject.name.clone());
-        subject_colors.insert(
-            item.subject.id,
-            parse_hex_color(item.subject.color_hex.as_deref()).unwrap_or(theme::ACCENT_BLUE),
-        );
+        if let Some(c) = parse_hex_color(item.subject.color_hex.as_deref()) {
+            subject_colors.insert(item.subject.id, c);
+        }
         subject_options.push(SubjectOption {
             id: Some(item.subject.id),
             label: item.subject.name.clone(),
@@ -62,11 +68,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .insert(item.subject.id, item.subject.name.clone())
                 .is_none()
             {
-                subject_colors.insert(
-                    item.subject.id,
-                    parse_hex_color(item.subject.color_hex.as_deref())
-                        .unwrap_or(theme::ACCENT_BLUE),
-                );
+                if let Some(c) = parse_hex_color(item.subject.color_hex.as_deref()) {
+                    subject_colors.insert(item.subject.id, c);
+                }
                 subject_options.push(SubjectOption {
                     id: Some(item.subject.id),
                     label: item.subject.name.clone(),
@@ -83,13 +87,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let mut body = column![header, horizontal_rule(1)]
         .spacing(16)
-        .max_width(1100.0)
+        .max_width(1040.0)
         .width(Length::Fill);
 
     if app.show_new_task_form {
         let create_form = container(
             column![
-                text("Nova tarefa").size(16).color(theme::TEXT_PRIMARY),
+                text("Nova tarefa")
+                    .size(15)
+                    .font(theme::font_semibold())
+                    .color(p.text_primary),
                 row![
                     text_input("Título da tarefa", &app.new_task_title)
                         .on_input(Message::NewTaskTitleChanged)
@@ -106,7 +113,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .spacing(10),
                 row![
                     column![
-                        text("Tipo").size(12).color(theme::TEXT_MUTED),
+                        text("Tipo").size(12).color(p.text_muted),
                         pick_list(
                             &TaskKindOption::ALL[..],
                             Some(app.new_task_kind),
@@ -120,7 +127,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     .spacing(4)
                     .width(Length::Fill),
                     column![
-                        text("Esforço (1–5)").size(12).color(theme::TEXT_MUTED),
+                        text("Esforço (1-5)").size(12).color(p.text_muted),
                         pick_list(
                             &EffortOption::ALL[..],
                             Some(app.new_task_effort),
@@ -134,7 +141,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     .spacing(4)
                     .width(Length::Fill),
                     column![
-                        text("Prazo (AAAA-MM-DD)").size(12).color(theme::TEXT_MUTED),
+                        text("Prazo (AAAA-MM-DD)").size(12).color(p.text_muted),
                         text_input("2026-12-10", &app.new_task_due_date)
                             .on_input(Message::NewTaskDueDateChanged)
                             .style(theme::input_style)
@@ -144,9 +151,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     .spacing(4)
                     .width(Length::Fill),
                     column![
-                        text("Disciplina (opcional)")
-                            .size(12)
-                            .color(theme::TEXT_MUTED),
+                        text("Disciplina (opcional)").size(12).color(p.text_muted),
                         pick_list(
                             subject_options,
                             selected_subject,
@@ -160,7 +165,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     .spacing(4)
                     .width(Length::FillPortion(2)),
                     button(text("Salvar tarefa").size(13))
-                        .padding([10, 18])
+                        .padding([9, 16])
                         .style(theme::primary_button)
                         .on_press_maybe((!app.busy).then_some(Message::CreateTask)),
                 ]
@@ -169,7 +174,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             ]
             .spacing(12),
         )
-        .padding(18)
+        .padding(16)
         .width(Length::Fill)
         .style(theme::card_style);
 
@@ -192,14 +197,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let toolbar = row![
         filters,
         horizontal_space(),
-        text_input(
-            "Buscar por título, instrução ou disciplina...",
-            &app.task_search_query
-        )
-        .on_input(Message::TaskSearchChanged)
-        .style(theme::input_style)
-        .padding(9)
-        .width(Length::Fixed(340.0)),
+        text_input("Buscar tarefa ou disciplina...", &app.task_search_query)
+            .on_input(Message::TaskSearchChanged)
+            .style(theme::input_style)
+            .padding(8)
+            .width(Length::Fixed(300.0)),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
@@ -225,15 +227,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
         })
         .collect();
 
-    let mut list = Column::new().spacing(10);
+    let mut list = Column::new().spacing(8);
     if filtered_tasks.is_empty() {
         list = list.push(
             container(
                 text("Nenhuma tarefa encontrada para o filtro/busca atual.")
                     .size(13)
-                    .color(theme::TEXT_MUTED),
+                    .color(p.text_muted),
             )
-            .padding(18)
+            .padding(16)
             .width(Length::Fill)
             .style(theme::card_style),
         );
@@ -242,43 +244,46 @@ pub fn view(app: &App) -> Element<'_, Message> {
             let expanded = app.expanded_task_ids.contains(&task.id);
             let next_status = next_task_status(task.status);
             let next_label = next_task_status_action_label(task.status);
+            let (farol, farol_label) = task_farol(task, now);
 
             let subject_color = task
                 .subject_id
-                .and_then(|sid| subject_colors.get(&sid).copied())
-                .unwrap_or(theme::ACCENT_BLUE);
+                .and_then(|sid| subject_colors.get(&sid).copied());
 
-            let mut meta = vec![format!("Esforço {}/5", task.effort)];
+            let mut meta = vec![
+                task_kind_label(task.kind).to_string(),
+                task_status_label(task.status).to_string(),
+                format!("Esforço {}/5", task.effort),
+            ];
             if let Some(sid) = task.subject_id {
                 if let Some(name) = subject_names.get(&sid) {
                     meta.insert(0, name.clone());
                 }
             }
             match task.due_at {
-                Some(dt) => meta.push(format!("Vencimento: {}", format_datetime_br(dt))),
+                Some(dt) => meta.push(format!("Prazo: {}", format_datetime_br(dt))),
                 None => meta.push("Sem prazo".to_string()),
             }
 
-            let title_row = row![
-                container(Space::with_width(10).height(10))
-                    .width(Length::Fixed(10.0))
-                    .height(Length::Fixed(10.0))
-                    .style(theme::color_dot_style(subject_color)),
-                text(&task.title).size(16).color(theme::TEXT_PRIMARY),
-                container(text(task_kind_label(task.kind)).size(11))
-                    .padding([3, 9])
-                    .style(theme::badge_style(task_kind_color(task.kind))),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
+            let mut title_row = Row::new().spacing(8).align_y(Alignment::Center);
+            if let Some(dot_color) = subject_color {
+                title_row = title_row.push(
+                    container(Space::with_width(8).height(8))
+                        .width(Length::Fixed(8.0))
+                        .height(Length::Fixed(8.0))
+                        .style(theme::color_dot_style(dot_color)),
+                );
+            }
+            title_row = title_row.push(
+                text(&task.title)
+                    .size(15)
+                    .font(theme::font_semibold())
+                    .color(p.text_primary),
+            );
 
             let mut actions = Row::new().spacing(8).align_y(Alignment::Center);
             if task.description.is_some() {
-                let label = if expanded {
-                    "Ocultar instruções"
-                } else {
-                    "Ver instruções"
-                };
+                let label = if expanded { "Ocultar" } else { "Instruções" };
                 actions = actions.push(
                     button(text(label).size(12))
                         .padding([6, 10])
@@ -286,14 +291,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
                         .on_press(Message::ToggleTaskDetails(task.id)),
                 );
             }
-            actions = actions.push(
-                container(text(task_status_label(task.status)).size(11))
-                    .padding([3, 9])
-                    .style(theme::badge_style(task_status_color(task.status))),
-            );
+            actions = actions.push(farol_indicator(farol, farol_label, p));
             actions = actions.push(
                 button(text(next_label).size(12))
-                    .padding([7, 13])
+                    .padding([6, 12])
                     .style(if task.status == TaskStatus::InProgress {
                         theme::success_button
                     } else {
@@ -303,7 +304,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             );
             actions = actions.push(
                 button(text("Excluir").size(12))
-                    .padding([7, 10])
+                    .padding([6, 10])
                     .style(theme::danger_button)
                     .on_press_maybe((!app.busy).then_some(Message::DeleteTask(task.id))),
             );
@@ -311,22 +312,20 @@ pub fn view(app: &App) -> Element<'_, Message> {
             let top_row = row![
                 column![
                     title_row,
-                    text(meta.join("  •  "))
-                        .size(12)
-                        .color(theme::TEXT_MUTED),
+                    text(meta.join("  |  ")).size(12).color(p.text_muted),
                 ]
-                .spacing(5)
+                .spacing(4)
                 .width(Length::Fill),
                 actions,
             ]
             .spacing(12)
             .align_y(Alignment::Center);
 
-            let mut card_col = column![top_row].spacing(10);
+            let mut card_col = column![top_row].spacing(8);
             if let Some(desc) = &task.description {
                 if expanded {
                     card_col = card_col.push(
-                        container(text(desc).size(13).color(theme::TEXT_PRIMARY))
+                        container(text(desc).size(13).color(p.text_primary))
                             .padding(12)
                             .width(Length::Fill)
                             .style(theme::subcard_style),
@@ -335,26 +334,30 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     card_col = card_col.push(
                         text(preview_description(desc))
                             .size(12)
-                            .color(theme::TEXT_MUTED),
+                            .color(p.text_muted),
                     );
                 }
             }
 
-            let card = container(card_col)
-                .padding(16)
-                .width(Length::Fill)
-                .style(theme::card_style);
+            let card_row = row![
+                container(Space::with_width(4).height(34))
+                    .width(Length::Fixed(4.0))
+                    .style(theme::farol_strip_style(farol)),
+                card_col.width(Length::Fill),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center);
 
-            list = list.push(card);
+            list = list.push(
+                container(card_row)
+                    .padding([12, 14])
+                    .width(Length::Fill)
+                    .style(theme::card_style),
+            );
         }
     }
 
     body = body.push(toolbar);
-    body = body.push(
-        text(format!("Tarefas ({})", app.tasks.len()))
-            .size(16)
-            .color(theme::TEXT_PRIMARY),
-    );
     body = body.push(list);
 
     let wrapper = container(body)
@@ -374,8 +377,8 @@ fn filter_button<'a>(
     current: TaskFilter,
     busy: bool,
 ) -> Element<'a, Message> {
-    button(text(label).size(13))
-        .padding([8, 14])
+    button(text(label).size(12))
+        .padding([7, 12])
         .style(theme::segmented_button(target == current))
         .on_press_maybe((!busy).then_some(Message::TaskFilterChanged(target)))
         .into()

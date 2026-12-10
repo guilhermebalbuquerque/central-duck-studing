@@ -8,16 +8,138 @@ use std::fmt;
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use iced::widget::image::Handle;
-use iced::Color;
+use iced::widget::{container, row, text, Space};
+use iced::{Alignment, Color, Element, Length};
 use shared::grades::GradeStatus;
-use shared::models::{AssessmentKind, TaskKind, TaskStatus};
+use shared::models::{AssessmentKind, Task, TaskKind, TaskStatus};
 use shared::presets::GradingPreset;
+use shared::priority::PriorityBucket;
 use uuid::Uuid;
+
+use crate::ui::theme::Farol;
+use crate::Message;
 
 const DUCK_ICON_PNG: &[u8] = include_bytes!("../../assets/duck-icon.png");
 
 pub fn app_logo_handle() -> Handle {
     Handle::from_bytes(DUCK_ICON_PNG)
+}
+
+pub fn farol_indicator<'a>(
+    farol: Farol,
+    label: &'a str,
+    p: theme::Palette,
+) -> Element<'a, Message> {
+    let label_color = if label.is_empty() {
+        p.text_muted
+    } else {
+        theme::farol_color(farol, p)
+    };
+
+    let lights = row![
+        container(Space::with_width(8).height(8))
+            .width(Length::Fixed(8.0))
+            .height(Length::Fixed(8.0))
+            .style(theme::farol_lamp_style(Farol::Red, farol == Farol::Red)),
+        container(Space::with_width(8).height(8))
+            .width(Length::Fixed(8.0))
+            .height(Length::Fixed(8.0))
+            .style(theme::farol_lamp_style(
+                Farol::Yellow,
+                farol == Farol::Yellow
+            )),
+        container(Space::with_width(8).height(8))
+            .width(Length::Fixed(8.0))
+            .height(Length::Fixed(8.0))
+            .style(theme::farol_lamp_style(
+                Farol::Green,
+                farol == Farol::Green
+            )),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+
+    container(
+        row![
+            lights,
+            text(label)
+                .size(11)
+                .font(theme::font_semibold())
+                .color(label_color),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center),
+    )
+    .padding([4, 9])
+    .style(theme::farol_housing_style)
+    .into()
+}
+
+pub fn task_farol_from_bucket(status: TaskStatus, bucket: PriorityBucket) -> (Farol, &'static str) {
+    if status == TaskStatus::Done {
+        return (Farol::Green, "Concluida");
+    }
+    match bucket {
+        PriorityBucket::Overdue => (Farol::Red, "Atrasada"),
+        PriorityBucket::Today => (Farol::Yellow, "Hoje"),
+        PriorityBucket::Next7Days => {
+            if status == TaskStatus::InProgress {
+                (Farol::Yellow, "Em andamento")
+            } else {
+                (Farol::Green, "No prazo")
+            }
+        }
+        PriorityBucket::Later | PriorityBucket::Backlog => {
+            if status == TaskStatus::InProgress {
+                (Farol::Yellow, "Em andamento")
+            } else {
+                (Farol::Green, "No prazo")
+            }
+        }
+        PriorityBucket::Completed => (Farol::Green, "Concluida"),
+    }
+}
+
+pub fn task_farol(task: &Task, now: DateTime<Utc>) -> (Farol, &'static str) {
+    if task.status == TaskStatus::Done {
+        return (Farol::Green, "Concluída");
+    }
+    match task.due_at {
+        Some(due_at) if due_at < now => (Farol::Red, "Atrasada"),
+        Some(due_at) => {
+            let today = now.with_timezone(&Local).date_naive();
+            let due_date = due_at.with_timezone(&Local).date_naive();
+            let days_until = (due_date - today).num_days();
+            if days_until <= 0 {
+                (Farol::Yellow, "Vence hoje")
+            } else if days_until <= 2 {
+                (Farol::Yellow, "Prazo próximo")
+            } else if task.status == TaskStatus::InProgress {
+                (Farol::Yellow, "Em andamento")
+            } else {
+                (Farol::Green, "No prazo")
+            }
+        }
+        None => {
+            if task.status == TaskStatus::InProgress {
+                (Farol::Yellow, "Em andamento")
+            } else {
+                (Farol::Green, "No prazo")
+            }
+        }
+    }
+}
+
+pub fn grade_farol(status: GradeStatus) -> (Farol, &'static str) {
+    match status {
+        GradeStatus::NoAssessments => (Farol::Neutral, "Sem notas"),
+        GradeStatus::GuaranteedPass => (Farol::Green, "Aprovação garantida"),
+        GradeStatus::Passed => (Farol::Green, "Aprovado"),
+        GradeStatus::OnTrack => (Farol::Green, "No caminho"),
+        GradeStatus::AtRisk => (Farol::Yellow, "Em alerta"),
+        GradeStatus::Impossible => (Farol::Red, "Meta crítica"),
+        GradeStatus::Failed => (Farol::Red, "Reprovado"),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,11 +266,11 @@ impl EffortOption {
 impl fmt::Display for EffortOption {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let desc = match self.0 {
-            1 => "1 — Muito leve",
-            2 => "2 — Leve",
-            3 => "3 — Médio",
-            4 => "4 — Alto",
-            _ => "5 — Intenso",
+            1 => "1 - Muito leve",
+            2 => "2 - Leve",
+            3 => "3 - Médio",
+            4 => "4 - Alto",
+            _ => "5 - Intenso",
         };
         write!(f, "{desc}")
     }
@@ -209,28 +331,6 @@ impl fmt::Display for ParentAssessmentOption {
     }
 }
 
-pub fn grade_status_label(status: GradeStatus) -> &'static str {
-    match status {
-        GradeStatus::NoAssessments => "Sem avaliações",
-        GradeStatus::GuaranteedPass => "Aprovação garantida",
-        GradeStatus::Passed => "Aprovado",
-        GradeStatus::OnTrack => "No caminho certo",
-        GradeStatus::AtRisk => "Em alerta",
-        GradeStatus::Impossible => "Meta inatingível",
-        GradeStatus::Failed => "Reprovado",
-    }
-}
-
-pub fn grade_status_color(status: GradeStatus) -> Color {
-    match status {
-        GradeStatus::NoAssessments => theme::TEXT_MUTED,
-        GradeStatus::GuaranteedPass | GradeStatus::Passed => theme::ACCENT_GREEN,
-        GradeStatus::OnTrack => theme::ACCENT_BLUE,
-        GradeStatus::AtRisk => theme::ACCENT_AMBER,
-        GradeStatus::Impossible | GradeStatus::Failed => theme::ACCENT_RED,
-    }
-}
-
 pub fn assessment_kind_label(kind: AssessmentKind) -> &'static str {
     match kind {
         AssessmentKind::Group => "Grupo",
@@ -252,29 +352,11 @@ pub fn task_kind_label(kind: TaskKind) -> &'static str {
     }
 }
 
-pub fn task_kind_color(kind: TaskKind) -> Color {
-    match kind {
-        TaskKind::Exam => theme::ACCENT_RED,
-        TaskKind::Project => theme::ACCENT_PURPLE,
-        TaskKind::Delivery => theme::ACCENT_GOLD,
-        TaskKind::Study => theme::ACCENT_BLUE,
-        TaskKind::Other => theme::TEXT_MUTED,
-    }
-}
-
 pub fn task_status_label(status: TaskStatus) -> &'static str {
     match status {
         TaskStatus::Todo => "A fazer",
         TaskStatus::InProgress => "Em andamento",
         TaskStatus::Done => "Concluída",
-    }
-}
-
-pub fn task_status_color(status: TaskStatus) -> Color {
-    match status {
-        TaskStatus::Todo => theme::TEXT_MUTED,
-        TaskStatus::InProgress => theme::ACCENT_AMBER,
-        TaskStatus::Done => theme::ACCENT_GREEN,
     }
 }
 
@@ -363,9 +445,9 @@ pub fn preview_description(desc: &str) -> String {
     let chars: Vec<char> = first_line.chars().collect();
     if chars.len() > 95 {
         let truncated: String = chars[..95].iter().collect();
-        format!("{truncated}…")
+        format!("{truncated}...")
     } else if desc.lines().filter(|l| !l.trim().is_empty()).count() > 1 {
-        format!("{first_line}…")
+        format!("{first_line}...")
     } else {
         first_line.to_string()
     }
@@ -374,6 +456,9 @@ pub fn preview_description(desc: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration;
+    use std::fs;
+    use std::path::Path;
 
     #[test]
     fn parses_hex_colors_safely() {
@@ -385,12 +470,9 @@ mod tests {
 
     #[test]
     fn preview_description_truncates_multiline_and_long_text() {
-        assert_eq!(
-            preview_description("Linha 1\nLinha 2"),
-            "Linha 1…"
-        );
+        assert_eq!(preview_description("Linha 1\nLinha 2"), "Linha 1...");
         let long = "a".repeat(120);
-        assert!(preview_description(&long).ends_with('…'));
+        assert!(preview_description(&long).ends_with("..."));
     }
 
     #[test]
@@ -398,5 +480,77 @@ mod tests {
         assert!((parse_f64_pt("7,5").unwrap() - 7.5).abs() < 1e-6);
         assert!((parse_f64_pt("6.0").unwrap() - 6.0).abs() < 1e-6);
         assert!(parse_f64_pt("abc").is_err());
+    }
+
+    #[test]
+    fn task_and_grade_farol_cover_traffic_light_states() {
+        let now = Utc::now();
+        let base = Task {
+            id: Uuid::new_v4(),
+            subject_id: None,
+            assessment_id: None,
+            title: "Entrega".to_string(),
+            description: None,
+            kind: TaskKind::Delivery,
+            status: TaskStatus::Todo,
+            due_at: Some(now - Duration::hours(3)),
+            effort: 2,
+            manual_boost: 0,
+        };
+        assert_eq!(task_farol(&base, now).0, Farol::Red);
+
+        let mut soon = base.clone();
+        soon.due_at = Some(now + Duration::hours(6));
+        assert_eq!(task_farol(&soon, now).0, Farol::Yellow);
+
+        let mut safe = base.clone();
+        safe.due_at = Some(now + Duration::days(5));
+        assert_eq!(task_farol(&safe, now).0, Farol::Green);
+
+        let mut done = base;
+        done.status = TaskStatus::Done;
+        assert_eq!(task_farol(&done, now).0, Farol::Green);
+
+        assert_eq!(grade_farol(GradeStatus::NoAssessments).0, Farol::Neutral);
+        assert_eq!(grade_farol(GradeStatus::AtRisk).0, Farol::Yellow);
+        assert_eq!(grade_farol(GradeStatus::Impossible).0, Farol::Red);
+        assert_eq!(grade_farol(GradeStatus::OnTrack).0, Farol::Green);
+    }
+
+    fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    collect_rs_files(&path, out);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.push(path);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ui_sources_contain_no_unsupported_unicode_glyphs() {
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        collect_rs_files(&src_dir, &mut files);
+        assert!(!files.is_empty());
+
+        for file in files {
+            let content = fs::read_to_string(&file).expect("read ui source file");
+            for (line_idx, line) in content.lines().enumerate() {
+                for ch in line.chars() {
+                    assert!(
+                        (ch as u32) <= 0x00FF,
+                        "Caractere Unicode fora de ASCII/Latin-1 encontrado em {}:{}: '{}' (U+{:04X})",
+                        file.display(),
+                        line_idx + 1,
+                        ch,
+                        ch as u32
+                    );
+                }
+            }
+        }
     }
 }

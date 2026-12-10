@@ -10,20 +10,22 @@ use shared::grades::GradeStatus;
 use shared::models::Assessment;
 use uuid::Uuid;
 
+use crate::ui::theme::{Farol, Palette};
 use crate::ui::{
-    assessment_kind_label, format_date_br, grade_status_color, grade_status_label, parse_hex_color,
-    theme, AssessmentKindOption, ParentAssessmentOption, PresetOption,
+    assessment_kind_label, farol_indicator, format_date_br, grade_farol, parse_hex_color, theme,
+    AssessmentKindOption, ParentAssessmentOption, PresetOption,
 };
 use crate::{App, Message};
 
 pub fn view(app: &App) -> Element<'_, Message> {
+    let p = theme::palette_from_flag(app.theme_is_light);
     if let Some(detail) = &app.opened_subject {
-        return view_subject_detail(app, detail);
+        return view_subject_detail(app, detail, p);
     }
-    view_overview(app)
+    view_overview(app, p)
 }
 
-fn view_overview(app: &App) -> Element<'_, Message> {
+fn view_overview(app: &App, p: Palette) -> Element<'_, Message> {
     let sem_btn_label = if app.show_new_semester_form {
         "Fechar semestre"
     } else {
@@ -39,19 +41,20 @@ fn view_overview(app: &App) -> Element<'_, Message> {
         column![
             text("Disciplinas & Notas")
                 .size(26)
-                .color(theme::TEXT_PRIMARY),
-            text("Acompanhe suas matérias, presets de avaliação e quanto falta para passar")
+                .font(theme::font_bold())
+                .color(p.text_primary),
+            text("Gerencie semestres, presets de avaliação e acompanhe o farol de aprovação")
                 .size(13)
-                .color(theme::TEXT_MUTED),
+                .color(p.text_muted),
         ]
         .spacing(4)
         .width(Length::Fill),
-        button(text(sem_btn_label).size(13))
-            .padding([8, 14])
+        button(text(sem_btn_label).size(12))
+            .padding([8, 12])
             .style(theme::segmented_button(app.show_new_semester_form))
             .on_press(Message::ToggleNewSemesterForm),
-        button(text(sub_btn_label).size(13))
-            .padding([8, 14])
+        button(text(sub_btn_label).size(12))
+            .padding([8, 12])
             .style(theme::primary_button)
             .on_press(Message::ToggleNewSubjectForm),
     ]
@@ -61,21 +64,32 @@ fn view_overview(app: &App) -> Element<'_, Message> {
     let mut semester_chips = Row::new().spacing(8).align_y(Alignment::Center);
     if app.semesters.is_empty() {
         semester_chips = semester_chips.push(
-            text("Nenhum semestre cadastrado ainda.")
+            text("Nenhum semestre cadastrado.")
                 .size(13)
-                .color(theme::TEXT_MUTED),
+                .color(p.text_muted),
         );
     } else {
         for sem in &app.semesters {
             let selected = app.selected_semester_id == Some(sem.id);
-            let label = if sem.is_active {
-                format!("{} ★", sem.name)
+            let mut chip_content = Row::new().spacing(6).align_y(Alignment::Center);
+            if sem.is_active {
+                chip_content = chip_content.push(
+                    container(Space::with_width(7).height(7))
+                        .width(Length::Fixed(7.0))
+                        .height(Length::Fixed(7.0))
+                        .style(theme::color_dot_style(p.farol_green)),
+                );
+            }
+            let chip_label = if sem.is_active {
+                format!("{} (Ativo)", sem.name)
             } else {
                 sem.name.clone()
             };
+            chip_content = chip_content.push(text(chip_label).size(13));
+
             semester_chips = semester_chips.push(
-                button(text(label).size(13))
-                    .padding([8, 14])
+                button(chip_content)
+                    .padding([7, 12])
                     .style(theme::segmented_button(selected))
                     .on_press_maybe((!app.busy).then_some(Message::SelectSemester(sem.id))),
             );
@@ -86,20 +100,23 @@ fn view_overview(app: &App) -> Element<'_, Message> {
         header,
         horizontal_rule(1),
         row![
-            text("Semestres:").size(14).color(theme::TEXT_MUTED),
+            text("Semestres:").size(13).color(p.text_muted),
             semester_chips,
         ]
         .spacing(10)
         .align_y(Alignment::Center),
     ]
     .spacing(16)
-    .max_width(1100.0)
+    .max_width(1040.0)
     .width(Length::Fill);
 
     if app.show_new_semester_form {
         let new_semester_form = container(
             column![
-                text("Novo semestre").size(16).color(theme::TEXT_PRIMARY),
+                text("Novo semestre")
+                    .size(15)
+                    .font(theme::font_semibold())
+                    .color(p.text_primary),
                 row![
                     text_input("Nome (ex.: 2026/2)", &app.new_semester_name)
                         .on_input(Message::NewSemesterNameChanged)
@@ -124,7 +141,7 @@ fn view_overview(app: &App) -> Element<'_, Message> {
                         .style(theme::checkbox_style),
                     horizontal_space(),
                     button(text("Criar semestre").size(13))
-                        .padding([9, 16])
+                        .padding([8, 14])
                         .style(theme::primary_button)
                         .on_press_maybe((!app.busy).then_some(Message::CreateSemester)),
                 ]
@@ -133,7 +150,7 @@ fn view_overview(app: &App) -> Element<'_, Message> {
             ]
             .spacing(12),
         )
-        .padding(18)
+        .padding(16)
         .width(Length::Fill)
         .style(theme::card_style);
 
@@ -155,8 +172,9 @@ fn view_overview(app: &App) -> Element<'_, Message> {
         let new_subject_form = container(
             column![
                 text("Nova disciplina no semestre selecionado")
-                    .size(16)
-                    .color(theme::TEXT_PRIMARY),
+                    .size(15)
+                    .font(theme::font_semibold())
+                    .color(p.text_primary),
                 row![
                     text_input(
                         "Nome da disciplina (ex.: Estruturas de Dados)",
@@ -175,17 +193,13 @@ fn view_overview(app: &App) -> Element<'_, Message> {
                 .spacing(10),
                 row![
                     column![
-                        text("Preset de avaliações")
-                            .size(12)
-                            .color(theme::TEXT_MUTED),
+                        text("Preset de avaliações").size(12).color(p.text_muted),
                         preset_picker,
                     ]
                     .spacing(4)
                     .width(Length::FillPortion(2)),
                     column![
-                        text("Média de aprovação")
-                            .size(12)
-                            .color(theme::TEXT_MUTED),
+                        text("Média de aprovação").size(12).color(p.text_muted),
                         text_input("6.0", &app.new_subject_passing_grade)
                             .on_input(Message::NewSubjectPassingGradeChanged)
                             .style(theme::input_style)
@@ -195,7 +209,7 @@ fn view_overview(app: &App) -> Element<'_, Message> {
                     .spacing(4)
                     .width(Length::FillPortion(1)),
                     button(text("Criar disciplina").size(13))
-                        .padding([10, 18])
+                        .padding([9, 16])
                         .style(theme::primary_button)
                         .on_press_maybe(can_create_subject.then_some(Message::CreateSubject)),
                 ]
@@ -204,7 +218,7 @@ fn view_overview(app: &App) -> Element<'_, Message> {
             ]
             .spacing(12),
         )
-        .padding(18)
+        .padding(16)
         .width(Length::Fill)
         .style(theme::card_style);
 
@@ -215,21 +229,20 @@ fn view_overview(app: &App) -> Element<'_, Message> {
     if app.subjects.is_empty() {
         subjects_col = subjects_col.push(
             container(
-                text("Nenhuma disciplina neste semestre. Clique em \"+ Nova disciplina\" acima para criar.")
+                text("Nenhuma disciplina neste semestre. Clique em \"+ Nova disciplina\" acima.")
                     .size(13)
-                    .color(theme::TEXT_MUTED),
+                    .color(p.text_muted),
             )
-            .padding(18)
+            .padding(16)
             .width(Length::Fill)
             .style(theme::card_style),
         );
     } else {
         for item in &app.subjects {
             let summary = &item.grade_summary;
-            let status_color = grade_status_color(summary.status);
-            let status_label = grade_status_label(summary.status);
-            let dot_color =
-                parse_hex_color(item.subject.color_hex.as_deref()).unwrap_or(status_color);
+            let (farol, farol_label) = grade_farol(summary.status);
+            let dot_color = parse_hex_color(item.subject.color_hex.as_deref())
+                .unwrap_or_else(|| theme::farol_color(farol, p));
 
             let title = match &item.subject.code {
                 Some(code) => format!("{} ({})", item.subject.name, code),
@@ -238,63 +251,78 @@ fn view_overview(app: &App) -> Element<'_, Message> {
 
             let progress_pct = (summary.completed_weight * 100.0).clamp(0.0, 100.0);
             let needed_str = match summary.needed_average_on_remaining {
-                Some(n) if n <= 0.0 => "Aprovação já garantida".to_string(),
+                Some(n) if n <= 0.0 => "Meta já garantida".to_string(),
                 Some(n) => format!("Falta média {n:.2} no restante"),
                 None => format!("Nota final: {:.2}", summary.earned_points),
             };
 
-            let card = container(
-                column![
-                    row![
-                        container(Space::with_width(10).height(10))
-                            .width(Length::Fixed(10.0))
-                            .height(Length::Fixed(10.0))
-                            .style(theme::color_dot_style(dot_color)),
-                        column![
-                            text(title).size(16).color(theme::TEXT_PRIMARY),
-                            text(format!(
-                                "Aprovação: {:.1}  •  Acumulado: {:.2}  •  Concluído: {:.0}%  •  {needed_str}",
-                                item.subject.passing_grade,
-                                summary.earned_points,
-                                progress_pct
-                            ))
-                            .size(12)
-                            .color(theme::TEXT_MUTED),
-                        ]
-                        .spacing(4)
-                        .width(Length::Fill),
-                        container(text(status_label).size(11))
-                            .padding([4, 10])
-                            .style(theme::badge_style(status_color)),
-                        button(text("Ver notas").size(13))
-                            .padding([7, 14])
-                            .style(theme::primary_button)
-                            .on_press_maybe((!app.busy).then_some(Message::OpenSubject(item.subject.id))),
-                        button(text("Excluir").size(12))
-                            .padding([7, 10])
-                            .style(theme::danger_button)
-                            .on_press_maybe((!app.busy).then_some(Message::DeleteSubject(item.subject.id))),
+            let card_inner = column![
+                row![
+                    container(Space::with_width(8).height(8))
+                        .width(Length::Fixed(8.0))
+                        .height(Length::Fixed(8.0))
+                        .style(theme::color_dot_style(dot_color)),
+                    column![
+                        text(title)
+                            .size(15)
+                            .font(theme::font_semibold())
+                            .color(p.text_primary),
+                        text(format!(
+                            "Meta: {:.1}  |  Acumulado: {:.2}  |  Concluído: {:.0}%  |  {needed_str}",
+                            item.subject.passing_grade,
+                            summary.earned_points,
+                            progress_pct
+                        ))
+                        .size(12)
+                        .color(p.text_muted),
                     ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                    progress_bar(0.0..=100.0, progress_pct as f32)
-                        .height(6)
-                        .style(theme::progress_bar_style(status_color)),
+                    .spacing(3)
+                    .width(Length::Fill),
+                    farol_indicator(farol, farol_label, p),
+                    button(text("Ver notas").size(12))
+                        .padding([7, 12])
+                        .style(theme::primary_button)
+                        .on_press_maybe((!app.busy).then_some(Message::OpenSubject(item.subject.id))),
+                    button(text("Excluir").size(12))
+                        .padding([7, 10])
+                        .style(theme::danger_button)
+                        .on_press_maybe((!app.busy).then_some(Message::DeleteSubject(item.subject.id))),
                 ]
-                .spacing(10),
-            )
-            .padding(16)
-            .width(Length::Fill)
-            .style(theme::card_style);
+                .spacing(10)
+                .align_y(Alignment::Center),
+                progress_bar(0.0..=100.0, progress_pct as f32)
+                    .height(5)
+                    .style(theme::progress_bar_style(if summary.completed_weight > 0.0 {
+                        farol
+                    } else {
+                        Farol::Neutral
+                    })),
+            ]
+            .spacing(10);
 
-            subjects_col = subjects_col.push(card);
+            let card_row = row![
+                container(Space::with_width(4).height(42))
+                    .width(Length::Fixed(4.0))
+                    .style(theme::farol_strip_style(farol)),
+                card_inner.width(Length::Fill),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center);
+
+            subjects_col = subjects_col.push(
+                container(card_row)
+                    .padding([12, 14])
+                    .width(Length::Fill)
+                    .style(theme::card_style),
+            );
         }
     }
 
     body = body.push(
-        text(format!("Disciplinas cadastradas ({})", app.subjects.len()))
-            .size(18)
-            .color(theme::TEXT_PRIMARY),
+        text(format!("Disciplinas ({})", app.subjects.len()))
+            .size(16)
+            .font(theme::font_semibold())
+            .color(p.text_primary),
     );
     body = body.push(subjects_col);
 
@@ -312,11 +340,12 @@ fn view_overview(app: &App) -> Element<'_, Message> {
 fn view_subject_detail<'a>(
     app: &'a App,
     detail: &'a SubjectAssessmentsResponse,
+    p: Palette,
 ) -> Element<'a, Message> {
     let subject = &detail.subject;
     let summary = &detail.grade_summary;
-    let status_color = grade_status_color(summary.status);
-    let status_label = grade_status_label(summary.status);
+    let (farol, farol_label) = grade_farol(summary.status);
+    let farol_accent = theme::farol_color(farol, p);
 
     let title = match &subject.code {
         Some(code) => format!("{} ({})", subject.name, code),
@@ -324,24 +353,25 @@ fn view_subject_detail<'a>(
     };
 
     let header = row![
-        button(text("← Voltar").size(13))
-            .padding([8, 14])
+        button(text("< Voltar").size(13))
+            .padding([7, 12])
             .style(theme::secondary_button)
             .on_press(Message::CloseSubjectDetail),
         column![
-            text(title).size(24).color(theme::TEXT_PRIMARY),
+            text(title)
+                .size(22)
+                .font(theme::font_bold())
+                .color(p.text_primary),
             text(format!(
                 "Média mínima de aprovação: {:.1}",
                 subject.passing_grade
             ))
-            .size(13)
-            .color(theme::TEXT_MUTED),
+            .size(12)
+            .color(p.text_muted),
         ]
         .spacing(2)
         .width(Length::Fill),
-        container(text(status_label).size(12))
-            .padding([6, 12])
-            .style(theme::badge_style(status_color)),
+        farol_indicator(farol, farol_label, p),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
@@ -351,11 +381,11 @@ fn view_subject_detail<'a>(
             "Cadastre avaliações abaixo para acompanhar sua média.".to_string()
         }
         GradeStatus::GuaranteedPass => format!(
-            "Aprovação já garantida! Você já acumulou {:.2} pontos (meta {:.1}).",
+            "Aprovação garantida! Você já acumulou {:.2} pontos (meta {:.1}).",
             summary.earned_points, summary.passing_grade
         ),
         GradeStatus::Passed => format!(
-            "Disciplina aprovada com nota final {:.2}!",
+            "Disciplina aprovada com nota final {:.2}.",
             summary.earned_points
         ),
         GradeStatus::Failed => format!(
@@ -363,7 +393,7 @@ fn view_subject_detail<'a>(
             summary.earned_points, summary.passing_grade
         ),
         GradeStatus::Impossible => format!(
-            "Mesmo tirando 10,0 em tudo que falta, o máximo alcançável é {:.2} (meta {:.1}).",
+            "Mesmo tirando 10,0 no restante, o máximo alcançável é {:.2} (meta {:.1}).",
             summary.projected_maximum, summary.passing_grade
         ),
         GradeStatus::AtRisk | GradeStatus::OnTrack => {
@@ -380,23 +410,28 @@ fn view_subject_detail<'a>(
     let current_avg_str = summary
         .current_average
         .map(|v| format!("{v:.2}"))
-        .unwrap_or_else(|| "—".to_string());
+        .unwrap_or_else(|| "-".to_string());
     let needed_str = summary
         .needed_average_on_remaining
         .map(|v| format!("{v:.2}"))
-        .unwrap_or_else(|| "—".to_string());
+        .unwrap_or_else(|| "-".to_string());
 
     let metrics_row = row![
-        metric_box("Acumulado", format!("{:.2}", summary.earned_points)),
-        metric_box("Média parcial", current_avg_str),
-        metric_box("Precisa no restante", needed_str),
+        metric_box("Acumulado", format!("{:.2}", summary.earned_points), p),
+        metric_box("Média parcial", current_avg_str, p),
+        metric_box("Precisa no restante", needed_str, p),
         metric_box(
             "Mín / Máx",
-            format!("{:.2} / {:.2}", summary.projected_minimum, summary.projected_maximum)
+            format!(
+                "{:.2} / {:.2}",
+                summary.projected_minimum, summary.projected_maximum
+            ),
+            p
         ),
         metric_box(
             "Progresso",
-            format!("{:.0}%", (summary.completed_weight * 100.0).clamp(0.0, 100.0))
+            format!("{:.0}%", (summary.completed_weight * 100.0).clamp(0.0, 100.0)),
+            p
         ),
     ]
     .spacing(10);
@@ -404,22 +439,23 @@ fn view_subject_detail<'a>(
     let pass_card = container(
         column![
             text("Quanto falta para passar")
-                .size(16)
-                .color(status_color),
-            text(headline).size(15).color(theme::TEXT_PRIMARY),
+                .size(15)
+                .font(theme::font_semibold())
+                .color(farol_accent),
+            text(headline).size(14).color(p.text_primary),
             progress_bar(
                 0.0..=100.0,
                 (summary.completed_weight * 100.0).clamp(0.0, 100.0) as f32
             )
-            .height(8)
-            .style(theme::progress_bar_style(status_color)),
+            .height(6)
+            .style(theme::progress_bar_style(farol)),
             metrics_row,
         ]
-        .spacing(12),
+        .spacing(10),
     )
-    .padding(18)
+    .padding(16)
     .width(Length::Fill)
-    .style(theme::tinted_card_style(status_color));
+    .style(theme::banner_style(farol));
 
     let by_id: HashMap<Uuid, &Assessment> =
         detail.assessments.iter().map(|a| (a.id, a)).collect();
@@ -430,16 +466,16 @@ fn view_subject_detail<'a>(
             container(
                 text("Nenhuma avaliação cadastrada nesta disciplina.")
                     .size(13)
-                    .color(theme::TEXT_MUTED),
+                    .color(p.text_muted),
             )
-            .padding(16)
+            .padding(14)
             .width(Length::Fill)
             .style(theme::card_style),
         );
     } else {
         for node in &summary.nodes {
             let depth = compute_depth(node.parent_id, &by_id);
-            let indent = (depth as u16) * 24;
+            let indent = (depth as u16) * 22;
             let raw_assessment = by_id.get(&node.assessment_id).copied();
 
             let eff_pct = node.effective_weight * 100.0;
@@ -457,13 +493,16 @@ fn view_subject_detail<'a>(
                 container(
                     row![
                         column![
-                            text(&node.name).size(15).color(theme::ACCENT_GOLD),
+                            text(&node.name)
+                                .size(14)
+                                .font(theme::font_semibold())
+                                .color(p.text_primary),
                             text(format!(
-                                "{kind_str}  •  Peso local: {:.1}  •  Peso efetivo: {eff_pct:.1}%  •  Concluído: {completion_pct:.0}%  •  {partial_str}",
+                                "{kind_str}  |  Peso local: {:.1}  |  Peso efetivo: {eff_pct:.1}%  |  Concluído: {completion_pct:.0}%  |  {partial_str}",
                                 node.weight
                             ))
                             .size(12)
-                            .color(theme::TEXT_MUTED),
+                            .color(p.text_muted),
                         ]
                         .spacing(3)
                         .width(Length::Fill),
@@ -485,7 +524,7 @@ fn view_subject_detail<'a>(
                 let max_score = raw_assessment.map(|a| a.max_score).unwrap_or(10.0);
                 let due_part = raw_assessment
                     .and_then(|a| a.due_date)
-                    .map(|d| format!("  •  Data: {}", format_date_br(d)))
+                    .map(|d| format!("  |  Data: {}", format_date_br(d)))
                     .unwrap_or_default();
                 let notes_opt = raw_assessment.and_then(|a| a.notes.as_deref());
 
@@ -497,19 +536,22 @@ fn view_subject_detail<'a>(
 
                 let aid = node.assessment_id;
                 let mut left_col = column![
-                    text(&node.name).size(14).color(theme::TEXT_PRIMARY),
+                    text(&node.name)
+                        .size(14)
+                        .font(theme::font_semibold())
+                        .color(p.text_primary),
                     text(format!(
-                        "{kind_str}  •  Peso local: {:.1}  •  Peso efetivo: {eff_pct:.1}%  •  Máx: {max_score:.1}{due_part}",
+                        "{kind_str}  |  Peso local: {:.1}  |  Peso efetivo: {eff_pct:.1}%  |  Máx: {max_score:.1}{due_part}",
                         node.weight
                     ))
                     .size(12)
-                    .color(theme::TEXT_MUTED),
+                    .color(p.text_muted),
                 ]
                 .spacing(3)
                 .width(Length::Fill);
 
                 if let Some(note) = notes_opt {
-                    left_col = left_col.push(text(note).size(11).color(theme::TEXT_MUTED));
+                    left_col = left_col.push(text(note).size(11).color(p.text_muted));
                 }
 
                 let score_controls = row![
@@ -517,18 +559,18 @@ fn view_subject_detail<'a>(
                         .on_input(move |v| Message::AssessmentScoreInputChanged(aid, v))
                         .on_submit(Message::SaveAssessmentScore(aid))
                         .style(theme::input_style)
-                        .padding(8)
-                        .width(Length::Fixed(86.0)),
+                        .padding(7)
+                        .width(Length::Fixed(84.0)),
                     button(text("Salvar").size(12))
-                        .padding([8, 12])
+                        .padding([7, 11])
                         .style(theme::success_button)
                         .on_press_maybe((!app.busy).then_some(Message::SaveAssessmentScore(aid))),
                     button(text("Limpar").size(12))
-                        .padding([8, 10])
+                        .padding([7, 10])
                         .style(theme::secondary_button)
                         .on_press_maybe((!app.busy).then_some(Message::ClearAssessmentScore(aid))),
                     button(text("Excluir").size(12))
-                        .padding([8, 10])
+                        .padding([7, 10])
                         .style(theme::danger_button)
                         .on_press_maybe((!app.busy).then_some(Message::DeleteAssessment(aid))),
                 ]
@@ -540,7 +582,7 @@ fn view_subject_detail<'a>(
                         .spacing(10)
                         .align_y(Alignment::Center),
                 )
-                .padding(13)
+                .padding(12)
                 .width(Length::Fill)
                 .style(theme::card_style)
                 .into()
@@ -577,8 +619,9 @@ fn view_subject_detail<'a>(
     let new_assessment_form = container(
         column![
             text("Adicionar avaliação customizada")
-                .size(16)
-                .color(theme::TEXT_PRIMARY),
+                .size(15)
+                .font(theme::font_semibold())
+                .color(p.text_primary),
             row![
                 text_input("Nome da avaliação (ex.: Prova Extra)", &app.new_assessment_name)
                     .on_input(Message::NewAssessmentNameChanged)
@@ -630,16 +673,16 @@ fn view_subject_detail<'a>(
                     .padding(9)
                     .width(Length::Fill),
                 button(text("Adicionar avaliação").size(13))
-                    .padding([9, 16])
+                    .padding([9, 14])
                     .style(theme::primary_button)
                     .on_press_maybe((!app.busy).then_some(Message::CreateAssessment)),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
         ]
-        .spacing(12),
+        .spacing(10),
     )
-    .padding(18)
+    .padding(16)
     .width(Length::Fill)
     .style(theme::card_style);
 
@@ -647,14 +690,15 @@ fn view_subject_detail<'a>(
         header,
         horizontal_rule(1),
         pass_card,
-        text("Árvore de avaliações")
-            .size(18)
-            .color(theme::TEXT_PRIMARY),
+        text("Avaliações")
+            .size(16)
+            .font(theme::font_semibold())
+            .color(p.text_primary),
         tree_col,
         new_assessment_form,
     ]
-    .spacing(16)
-    .max_width(1100.0)
+    .spacing(14)
+    .max_width(1040.0)
     .width(Length::Fill);
 
     let wrapper = container(body)
@@ -668,15 +712,18 @@ fn view_subject_detail<'a>(
         .into()
 }
 
-fn metric_box<'a>(label: &'a str, value: String) -> Element<'a, Message> {
+fn metric_box<'a>(label: &'a str, value: String, p: Palette) -> Element<'a, Message> {
     container(
         column![
-            text(label).size(11).color(theme::TEXT_MUTED),
-            text(value).size(18).color(theme::TEXT_PRIMARY),
+            text(label).size(11).color(p.text_muted),
+            text(value)
+                .size(17)
+                .font(theme::font_semibold())
+                .color(p.text_primary),
         ]
-        .spacing(4),
+        .spacing(3),
     )
-    .padding([10, 12])
+    .padding([8, 10])
     .width(Length::Fill)
     .style(theme::card_style)
     .into()

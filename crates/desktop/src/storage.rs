@@ -3,6 +3,7 @@ use keyring::{Entry, Error as KeyringError};
 pub const KEYRING_SERVICE: &str = "central-duck-studing";
 pub const SESSION_TOKEN_KEY: &str = "session_token";
 const API_BASE_URL_KEY: &str = "api_base_url";
+const THEME_MODE_KEY: &str = "theme_mode";
 pub const DEFAULT_API_BASE_URL: &str = "http://127.0.0.1:8080";
 
 fn session_entry() -> Result<Entry, String> {
@@ -110,6 +111,22 @@ pub fn clear_session_token() -> Result<(), String> {
         Err(err) => Err(format!(
             "Não foi possível remover o token do cofre do sistema: {err}"
         )),
+    }
+}
+
+/// Lê a preferência de tema (`true` = claro, `false` = escuro). Padrão: escuro (`false`).
+pub fn load_theme_is_light() -> bool {
+    let Ok(entry) = Entry::new(KEYRING_SERVICE, THEME_MODE_KEY) else {
+        return false;
+    };
+    matches!(entry.get_password().as_deref(), Ok("light"))
+}
+
+/// Salva a preferência de tema no cofre do sistema.
+pub fn save_theme_is_light(is_light: bool) {
+    if let Ok(entry) = Entry::new(KEYRING_SERVICE, THEME_MODE_KEY) {
+        let val = if is_light { "light" } else { "dark" };
+        let _ = entry.set_password(val);
     }
 }
 

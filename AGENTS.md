@@ -72,9 +72,9 @@ Este arquivo funciona como **pool de memória persistente entre chats** no Antig
 - **MVP v1 + Redesign & Seed Moodle:**
   - **Domínio (`crates/shared`):** 9 testes unitários aprovados.
   - **Backend (`crates/server`):** Migrations PostgreSQL, auth Argon2id/SHA-256, rate limit, CRUDs isolados por `user_id`, `/api/v1/today` + utilitário `seed_moodle` (`2026/2`, 6 disciplinas do Moodle e 2 tarefas com prazos em horário local/UTC).
-  - **Desktop (`crates/desktop`):** Visual "Duck Dark" (`theme.rs`), ícone do pato embutido na janela (`duck-icon.png`) e no `.exe` Windows (`build.rs` + `duck-icon.ico`), formulários recolhíveis, KPIs, horários locais (`chrono::Local`), busca e instruções expansíveis.
+  - **Desktop (`crates/desktop`):** Visual minimalista neutro (alternância **Modo Escuro Grafite / Modo Claro Papel** salva no `keyring`), **farol semáforo** (Vermelho/Amarelo/Verde) em tarefas e disciplinas, ícone do pato embutido na janela (`duck-icon.png`) e `.exe` Windows (`build.rs` + `duck-icon.ico`), formulários recolhíveis, horários locais e busca.
   - **CI & Deploy:** `.github/workflows/ci.yml` (Ubuntu `cargo check` + `cargo test`), `Dockerfile`, `.dockerignore`, `render.yaml`, `docs/SETUP_DEPLOY.md`.
-- **Pendências do usuário:** Testar a nova interface e confirmar se deseja publicar a API no Render (`render.yaml`) + `git push` para acionar o CI.
+- **Pendências do usuário:** Conferir o novo visual minimalista com farol e tema Claro/Escuro, e commitar/subir quando aprovado.
 
 ---
 
@@ -82,5 +82,6 @@ Este arquivo funciona como **pool de memória persistente entre chats** no Antig
 
 - **Principais arquivos:** `Cargo.toml`, `.env.example`, `.gitignore`, `.dockerignore`, `.github/workflows/ci.yml`, `Dockerfile`, `render.yaml`, `README.md`, `AGENTS.md`, `docs/SETUP_DEPLOY.md`, `crates/shared/src/*`, `crates/server/{migrations/*,src/*,src/bin/seed_moodle.rs}`, `crates/desktop/{build.rs,assets/*,src/{main,api,storage}.rs,src/ui/{mod,theme,login,today,subjects,tasks}.rs}`.
 - **Registro de alterações recentes:**
-  - **2026-12-07:** MVP v1 completo (`shared`, `server`, `desktop`, `Dockerfile`, `render.yaml`, `docs/SETUP_DEPLOY.md`) aprovado com 14/14 testes (`b2b2acc`).
-  - **2026-12-09:** Seed das 6 disciplinas e 2 tarefas do Moodle (`2026/2`) no Neon via `seed_moodle`, ícone do pato na janela e `.exe`, redesign visual "Duck Dark", regra de oráculo/regressão no `AGENTS.md` e workflow CI no GitHub Actions.
+  - **2026-12-07:** MVP v1 completo aprovado com 14/14 testes (`b2b2acc`).
+  - **2026-12-09 (1):** Seed das 6 disciplinas e 2 tarefas do Moodle (`2026/2`), ícone do pato, regra de Oráculo no `AGENTS.md` e CI no GitHub (`f95099b`).
+  - **2026-12-09 (2):** Redesign visual minimalista neutro (Claro/Escuro), farol semáforo (Vermelho/Amarelo/Verde), remoção dos KPIs/badges artificiais, correção definitiva dos glifos (`2026/2 □`) e 20/20 testes aprovados incluindo regressão de glifos.
