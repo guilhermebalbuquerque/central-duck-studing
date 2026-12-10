@@ -13,6 +13,7 @@
 ![Iced](https://img.shields.io/badge/Iced-0.13-18181B?style=flat-square&logo=rust&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Neon_TLS-16A34A?style=flat-square&logo=postgresql&logoColor=white)
 ![Plataformas](https://img.shields.io/badge/Desktop-Windows_%7C_Linux-2563EB?style=flat-square)
+[![Licença](https://img.shields.io/badge/Licença-MIT_OR_Apache--2.0-52525B?style=flat-square)](#licença)
 
 [Funcionalidades](#funcionalidades) •
 [Interface](#interface--sistema-de-farol) •
@@ -20,7 +21,8 @@
 [API REST](#referência-rápida-da-api-rest) •
 [Início Rápido](#início-rápido) •
 [Segurança](#segurança-por-design) •
-[Roadmap](#roadmap)
+[Roadmap](#roadmap) •
+[Licença](#licença)
 
 </div>
 
@@ -254,3 +256,14 @@ O workspace possui testes automatizados em todos os 3 crates, executados automat
 - [ ] Aplicativo mobile consumindo a mesma API REST
 - [ ] Bloco opcional de rotina diária e temporizador Pomodoro integrado às tarefas
 - [ ] Exportação de resumo do semestre e alertas/lembretes configuráveis
+
+---
+
+## Licença
+
+Este projeto é duplamente licenciado sob sua escolha entre:
+
+- **MIT License** — consulte [`LICENSE-MIT`](LICENSE-MIT)
+- **Apache License, Version 2.0** — consulte [`LICENSE-APACHE`](LICENSE-APACHE)
+
+Salvo indicação explícita em contrário, qualquer contribuição enviada intencionalmente para inclusão neste projeto será licenciada duplamente conforme acima, sem termos ou condições adicionais.

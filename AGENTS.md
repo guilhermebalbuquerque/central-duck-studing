@@ -74,15 +74,15 @@ Este arquivo funciona como **pool de memória persistente entre chats** no Antig
   - **Backend (`crates/server`):** Migrations PostgreSQL, auth Argon2id/SHA-256, rate limit, CRUDs isolados por `user_id`, `/api/v1/today` + utilitário `seed_moodle` (`2026/2`, 6 disciplinas do Moodle e 2 tarefas com prazos em horário local/UTC).
   - **Desktop (`crates/desktop`):** Visual minimalista neutro (alternância **Modo Escuro Grafite / Modo Claro Papel** salva no `keyring`), **farol semáforo** (Vermelho/Amarelo/Verde) em tarefas e disciplinas, ícone do pato embutido na janela (`duck-icon.png`) e `.exe` Windows (`build.rs` + `duck-icon.ico`), formulários recolhíveis, horários locais e busca.
   - **CI & Deploy:** `.github/workflows/ci.yml` (Ubuntu `cargo check` + `cargo test`), `Dockerfile`, `.dockerignore`, `render.yaml`, `docs/SETUP_DEPLOY.md`, `README.md` profissional e guia `docs/screenshots/README.md`.
-- **Pendências do usuário:** Opcionalmente salvar os 3 prints (`dark-mode.png`, `light-mode.png`, `subjects-grades.png`) em `docs/screenshots/` e decidir qual licença adicionar (`LICENSE`).
+- **Pendências do usuário:** Opcionalmente salvar os 3 prints (`dark-mode.png`, `light-mode.png`, `subjects-grades.png`) em `docs/screenshots/`.
 
 ---
 
 ## 6. Mapa de Arquivos & Registro de Alterações
 
-- **Principais arquivos:** `Cargo.toml`, `.env.example`, `.gitignore`, `.dockerignore`, `.github/workflows/ci.yml`, `Dockerfile`, `render.yaml`, `README.md`, `AGENTS.md`, `docs/{SETUP_DEPLOY.md,screenshots/README.md}`, `crates/shared/src/*`, `crates/server/{migrations/*,src/*,src/bin/seed_moodle.rs}`, `crates/desktop/{build.rs,assets/*,src/{main,api,storage}.rs,src/ui/{mod,theme,login,today,subjects,tasks}.rs}`.
+- **Principais arquivos:** `Cargo.toml`, `LICENSE-MIT`, `LICENSE-APACHE`, `.env.example`, `.gitignore`, `.dockerignore`, `.github/workflows/ci.yml`, `Dockerfile`, `render.yaml`, `README.md`, `AGENTS.md`, `docs/{SETUP_DEPLOY.md,screenshots/README.md}`, `crates/shared/src/*`, `crates/server/{migrations/*,src/*,src/bin/seed_moodle.rs}`, `crates/desktop/{build.rs,assets/*,src/{main,api,storage}.rs,src/ui/{mod,theme,login,today,subjects,tasks}.rs}`.
 - **Registro de alterações recentes:**
   - **2026-12-07:** MVP v1 completo aprovado com 14/14 testes (`b2b2acc`).
   - **2026-12-09 (1):** Seed das 6 disciplinas e 2 tarefas do Moodle (`2026/2`), ícone do pato, regra de Oráculo no `AGENTS.md` e CI no GitHub (`f95099b`).
   - **2026-12-10 (1):** Redesign minimalista neutro (Claro/Escuro), farol semáforo, correção de glifos + 20/20 testes e conclusão da tarefa `"Entrega imagens"` (prazo `23:59`, `status = 'done'`) no seed e no Neon (`6cbbbb0`).
-  - **2026-12-10 (2):** Novo `README.md` profissional (hero com logo, badges, diagrama Mermaid, referência recolhível da API, segurança e roadmap) + estrutura pronta para capturas em `docs/screenshots/README.md`.
+  - **2026-12-10 (2):** Novo `README.md` profissional + estrutura para capturas (`ee1ab2d`) e licença dupla `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`, `Cargo.toml` e badge/seção no `README.md`).
