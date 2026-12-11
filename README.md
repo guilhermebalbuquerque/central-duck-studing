@@ -52,10 +52,6 @@ A interface foi desenhada com estética **minimalista neutra** para leitura ráp
 - **Verde** — situação confortável, tarefa em dia ou aprovação encaminhada.
 - **Alternância de Tema** — **Modo Escuro Grafite** e **Modo Claro Papel** persistidos automaticamente no cofre do sistema operacional (`keyring`).
 
-> [!TIP]
-> **Capturas de tela:** a pasta [`docs/screenshots/`](docs/screenshots/README.md) já está preparada para receber os prints da interface (`dark-mode.png`, `light-mode.png` e `subjects-grades.png`). Assim que adicionar os arquivos, basta descomentar a tabela abaixo neste README.
-
-<!--
 <table>
   <tr>
     <td align="center" width="50%">
@@ -77,7 +73,6 @@ A interface foi desenhada com estética **minimalista neutra** para leitura ráp
     </td>
   </tr>
 </table>
--->
 
 ---
 
@@ -250,9 +245,9 @@ O workspace possui testes automatizados em todos os 3 crates, executados automat
 - [x] Cliente desktop nativo (`iced 0.13`) para Windows e Linux com cofre do SO (`keyring`)
 - [x] Redesign minimalista com **Modo Escuro Grafite / Modo Claro Papel**, **Farol Semáforo** e ícone próprio
 - [x] Pipeline de CI no GitHub Actions com suíte automatizada nos 3 crates
+- [x] Galeria de capturas de tela da interface em `docs/screenshots/`
 
 ### v2+ — Expansão Planejada
-- [ ] Adicionar capturas de tela da interface em `docs/screenshots/`
 - [ ] Aplicativo mobile consumindo a mesma API REST
 - [ ] Bloco opcional de rotina diária e temporizador Pomodoro integrado às tarefas
 - [ ] Exportação de resumo do semestre e alertas/lembretes configuráveis

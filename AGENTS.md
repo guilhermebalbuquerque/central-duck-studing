@@ -73,17 +73,18 @@ Este arquivo funciona como **pool de memória persistente entre chats** no Antig
   - **Domínio (`crates/shared`):** 9 testes unitários aprovados.
   - **Backend (`crates/server`):** Migrations PostgreSQL, auth Argon2id/SHA-256, rate limit, CRUDs isolados por `user_id`, `/api/v1/today` + utilitário `seed_moodle` (`2026/2`, 6 disciplinas do Moodle e 2 tarefas com prazos em horário local/UTC).
   - **Desktop (`crates/desktop`):** Visual minimalista neutro (alternância **Modo Escuro Grafite / Modo Claro Papel** salva no `keyring`), **farol semáforo** (Vermelho/Amarelo/Verde) em tarefas e disciplinas, ícone do pato embutido na janela (`duck-icon.png`) e `.exe` Windows (`build.rs` + `duck-icon.ico`), formulários recolhíveis, horários locais e busca.
-  - **CI & Deploy:** `.github/workflows/ci.yml` (Ubuntu `cargo check` + `cargo test`), `Dockerfile`, `.dockerignore`, `render.yaml`, API **Live em produção no Render** (`https://central-duck-studing-api.onrender.com`, auto-deploy na `main`), `docs/SETUP_DEPLOY.md`, `README.md` profissional e guia `docs/screenshots/README.md`.
-- **Pendências do usuário:** Apontar o app desktop para `https://central-duck-studing-api.onrender.com` e opcionalmente salvar os 3 prints (`dark-mode.png`, `light-mode.png`, `subjects-grades.png`) em `docs/screenshots/`.
+  - **CI & Deploy:** `.github/workflows/ci.yml` (Ubuntu `cargo check` + `cargo test`), `Dockerfile`, `.dockerignore`, `render.yaml`, API **Live em produção no Render** (`https://central-duck-studing-api.onrender.com`, auto-deploy na `main`), `docs/SETUP_DEPLOY.md`, `README.md` profissional com galeria ativa (`docs/screenshots/{dark-mode,light-mode,subjects-grades}.png`).
+- **Pendências do usuário:** Apontar o app desktop para `https://central-duck-studing-api.onrender.com` e testar no notebook Linux quando estiver com ele.
 
 ---
 
 ## 6. Mapa de Arquivos & Registro de Alterações
 
-- **Principais arquivos:** `Cargo.toml`, `LICENSE-MIT`, `LICENSE-APACHE`, `.env.example`, `.gitignore`, `.dockerignore`, `.github/workflows/ci.yml`, `Dockerfile`, `render.yaml`, `README.md`, `AGENTS.md`, `docs/{SETUP_DEPLOY.md,screenshots/README.md}`, `crates/shared/src/*`, `crates/server/{migrations/*,src/*,src/bin/seed_moodle.rs}`, `crates/desktop/{build.rs,assets/*,src/{main,api,storage}.rs,src/ui/{mod,theme,login,today,subjects,tasks}.rs}`.
+- **Principais arquivos:** `Cargo.toml`, `LICENSE-MIT`, `LICENSE-APACHE`, `.env.example`, `.gitignore`, `.dockerignore`, `.github/workflows/ci.yml`, `Dockerfile`, `render.yaml`, `README.md`, `AGENTS.md`, `docs/{SETUP_DEPLOY.md,screenshots/*}`, `crates/shared/src/*`, `crates/server/{migrations/*,src/*,src/bin/seed_moodle.rs}`, `crates/desktop/{build.rs,assets/*,src/{main,api,storage}.rs,src/ui/{mod,theme,login,today,subjects,tasks}.rs}`.
 - **Registro de alterações recentes:**
   - **2026-12-07:** MVP v1 completo aprovado com 14/14 testes (`b2b2acc`).
   - **2026-12-09 (1):** Seed das 6 disciplinas e 2 tarefas do Moodle (`2026/2`), ícone do pato, regra de Oráculo no `AGENTS.md` e CI no GitHub (`f95099b`).
   - **2026-12-10 (1):** Redesign minimalista neutro (Claro/Escuro), farol semáforo, correção de glifos + 20/20 testes e conclusão da tarefa `"Entrega imagens"` (prazo `23:59`, `status = 'done'`) no seed e no Neon (`6cbbbb0`).
-  - **2026-12-10 (2):** Novo `README.md` profissional + estrutura para capturas (`ee1ab2d`) e licença dupla `MIT OR Apache-2.0` (`c95a1b6`, `55b13dc`).
-  - **2026-12-11:** Deploy da API no Render (`https://central-duck-studing-api.onrender.com`, `200 OK` + headers de segurança) + otimizações de desempenho (`tokio::try_join!` em `today.rs`, validação sanitizada de `DATABASE_URL` em `config.rs`, cache de disciplinas, UI otimista sem refetches duplicados e remoção do banner pulando no topo; 23/23 testes).
+  - **2026-12-10 (2):** Novo `README.md` profissional (`ee1ab2d`) e licença dupla `MIT OR Apache-2.0` (`c95a1b6`, `55b13dc`).
+  - **2026-12-11 (1):** Deploy no Render (`https://central-duck-studing-api.onrender.com`, `200 OK`) + otimizações de desempenho (`tokio::try_join!`, validação de `DATABASE_URL`, cache de disciplinas, UI otimista, remoção do banner pulando no topo; `49ea9ba`, 23/23 testes).
+  - **2026-12-11 (2):** Captura dos 3 prints pixel-perfect (`1280x840`) via `iced::window::screenshot` em `docs/screenshots/` (sem dados pessoais) e ativação da galeria no `README.md`.
