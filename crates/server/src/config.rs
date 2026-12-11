@@ -12,11 +12,9 @@ impl Config {
     pub fn from_env() -> Result<Self, String> {
         let _ = dotenvy::dotenv();
 
-        let database_url = env::var("DATABASE_URL")
+        let raw_database_url = env::var("DATABASE_URL")
             .map_err(|_| "Variável de ambiente DATABASE_URL não configurada.".to_string())?;
-        if database_url.trim().is_empty() {
-            return Err("Variável de ambiente DATABASE_URL está vazia.".to_string());
-        }
+        let database_url = sanitize_database_url(&raw_database_url)?;
 
         let server_host = env::var("SERVER_HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
 
@@ -48,6 +46,33 @@ fn resolve_port(port_env: Option<String>, server_port_env: Option<String>) -> u1
         .unwrap_or(8080)
 }
 
+fn sanitize_database_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let unquoted = trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| {
+            trimmed
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+        })
+        .unwrap_or(trimmed)
+        .trim();
+
+    if unquoted.is_empty() {
+        return Err("Variável de ambiente DATABASE_URL está vazia.".to_string());
+    }
+
+    if !(unquoted.starts_with("postgres://") || unquoted.starts_with("postgresql://")) {
+        return Err(
+            "DATABASE_URL inválida: deve começar com 'postgresql://' ou 'postgres://' (sem 'DATABASE_URL=', sem 'psql' e sem aspas)."
+                .to_string(),
+        );
+    }
+
+    Ok(unquoted.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,5 +89,26 @@ mod tests {
             9090
         );
         assert_eq!(resolve_port(None, None), 8080);
+    }
+
+    #[test]
+    fn sanitize_database_url_handles_quotes_and_rejects_malformed_values() {
+        let valid = "postgresql://user:pass@ep-demo.neon.tech/neondb?sslmode=require";
+        assert_eq!(sanitize_database_url(valid).unwrap(), valid);
+        assert_eq!(
+            sanitize_database_url(&format!("  '{valid}'  ")).unwrap(),
+            valid
+        );
+        assert_eq!(
+            sanitize_database_url(&format!("\"{valid}\"")).unwrap(),
+            valid
+        );
+        assert!(sanitize_database_url("postgres://u:p@localhost/db").is_ok());
+
+        // Reproduz erros comuns no Render que causavam Configuration(RelativeUrlWithoutBase)
+        assert!(sanitize_database_url("").is_err());
+        assert!(sanitize_database_url("   ").is_err());
+        assert!(sanitize_database_url(&format!("DATABASE_URL={valid}")).is_err());
+        assert!(sanitize_database_url(&format!("psql '{valid}'")).is_err());
     }
 }

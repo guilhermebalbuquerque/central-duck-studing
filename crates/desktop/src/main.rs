@@ -91,6 +91,7 @@ pub struct App {
     pub(crate) selected_semester_id: Option<Uuid>,
     pub(crate) subjects: Vec<SubjectDashboardItem>,
     pub(crate) opened_subject: Option<SubjectAssessmentsResponse>,
+    pub(crate) subject_assessments_cache: HashMap<Uuid, SubjectAssessmentsResponse>,
     pub(crate) assessment_score_inputs: HashMap<Uuid, String>,
     pub(crate) tasks: Vec<StudyTask>,
     pub(crate) task_filter: TaskFilter,
@@ -219,7 +220,7 @@ pub enum Message {
     SetTaskStatus(Uuid, TaskStatus),
     TaskUpdated(Result<StudyTask, ApiError>),
     DeleteTask(Uuid),
-    TaskDeleted(Result<(), ApiError>),
+    TaskDeleted(Uuid, Result<(), ApiError>),
 }
 
 impl App {
@@ -254,6 +255,7 @@ impl App {
             selected_semester_id: None,
             subjects: Vec::new(),
             opened_subject: None,
+            subject_assessments_cache: HashMap::new(),
             assessment_score_inputs: HashMap::new(),
             tasks: Vec::new(),
             task_filter: TaskFilter::All,
@@ -363,6 +365,7 @@ impl App {
         self.selected_semester_id = None;
         self.subjects.clear();
         self.opened_subject = None;
+        self.subject_assessments_cache.clear();
         self.assessment_score_inputs.clear();
         self.tasks.clear();
         self.task_search_query.clear();
@@ -375,6 +378,20 @@ impl App {
         self.busy_message.clear();
         self.password_input.clear();
         self.screen = Screen::Auth;
+    }
+
+    fn set_opened_subject(&mut self, detail: SubjectAssessmentsResponse) {
+        self.assessment_score_inputs.clear();
+        for a in &detail.assessments {
+            if let Some(score) = a.score {
+                self.assessment_score_inputs
+                    .insert(a.id, format_score_input(score));
+            }
+        }
+        self.new_assessment_parent_id = None;
+        self.subject_assessments_cache
+            .insert(detail.subject.id, detail.clone());
+        self.opened_subject = Some(detail);
     }
 
     fn handle_api_error(&mut self, err: ApiError) {
@@ -431,6 +448,29 @@ impl App {
         }
 
         self.begin_requests(tasks.len(), "Sincronizando dados com o servidor...");
+        Task::batch(tasks)
+    }
+
+    fn refresh_opened_subject_and_today(&mut self, subject_id: Option<Uuid>) -> Task<Message> {
+        let Some(client) = self.api.clone() else {
+            return Task::none();
+        };
+
+        let mut tasks = Vec::new();
+        let c_today = client.clone();
+        tasks.push(Task::perform(
+            async move { c_today.get_today().await },
+            Message::TodayLoaded,
+        ));
+
+        if let Some(sid) = subject_id {
+            tasks.push(Task::perform(
+                async move { client.list_subject_assessments(sid).await },
+                Message::SubjectAssessmentsLoaded,
+            ));
+        }
+
+        self.begin_requests(tasks.len(), "Atualizando avaliações...");
         Task::batch(tasks)
     }
 
@@ -703,6 +743,7 @@ impl App {
             Message::RefreshAll => {
                 self.error_message = None;
                 self.info_message = None;
+                self.subject_assessments_cache.clear();
                 self.refresh_workspace()
             }
 
@@ -716,9 +757,12 @@ impl App {
                 self.finish_request();
                 match result {
                     Ok(today) => {
+                        let active_sem_id = today.active_semester.as_ref().map(|s| s.id);
                         if self.selected_semester_id.is_none() {
-                            self.selected_semester_id =
-                                today.active_semester.as_ref().map(|s| s.id);
+                            self.selected_semester_id = active_sem_id;
+                        }
+                        if active_sem_id.is_some() && self.selected_semester_id == active_sem_id {
+                            self.subjects = today.subjects.clone();
                         }
                         self.today_dashboard = Some(today);
                     }
@@ -774,15 +818,7 @@ impl App {
                 self.finish_request();
                 match result {
                     Ok(detail) => {
-                        self.assessment_score_inputs.clear();
-                        for a in &detail.assessments {
-                            if let Some(score) = a.score {
-                                self.assessment_score_inputs
-                                    .insert(a.id, format_score_input(score));
-                            }
-                        }
-                        self.new_assessment_parent_id = None;
-                        self.opened_subject = Some(detail);
+                        self.set_opened_subject(detail);
                     }
                     Err(err) => self.handle_api_error(err),
                 }
@@ -1005,6 +1041,7 @@ impl App {
                 self.finish_request();
                 match result {
                     Ok(()) => {
+                        self.subject_assessments_cache.remove(&id);
                         if self
                             .opened_subject
                             .as_ref()
@@ -1025,6 +1062,10 @@ impl App {
                 self.active_tab = Tab::Subjects;
                 self.error_message = None;
                 self.info_message = None;
+                if let Some(cached) = self.subject_assessments_cache.get(&subject_id).cloned() {
+                    self.set_opened_subject(cached);
+                    return Task::none();
+                }
                 let Some(client) = self.api.clone() else {
                     return Task::none();
                 };
@@ -1106,11 +1147,23 @@ impl App {
                 self.finish_request();
                 match result {
                     Ok(summary) => {
+                        let mut updated_subject_id = None;
                         if let Some(detail) = &mut self.opened_subject {
-                            detail.grade_summary = summary;
+                            detail.grade_summary = summary.clone();
                             if let Some(a) = detail.assessments.iter_mut().find(|a| a.id == id) {
                                 a.score = new_score;
                             }
+                            updated_subject_id = Some(detail.subject.id);
+                            self.subject_assessments_cache
+                                .insert(detail.subject.id, detail.clone());
+                        }
+                        if let Some(subject_id) = updated_subject_id {
+                            apply_grade_summary_locally(
+                                &mut self.subjects,
+                                &mut self.today_dashboard,
+                                subject_id,
+                                &summary,
+                            );
                         }
                         match new_score {
                             Some(val) => {
@@ -1123,23 +1176,7 @@ impl App {
                                 self.info_message = Some("Nota removida.".to_string());
                             }
                         }
-                        let Some(client) = self.api.clone() else {
-                            return Task::none();
-                        };
-                        let selected_sem = self.selected_semester_id;
-                        let c_today = client.clone();
-                        let c_sub = client;
-                        self.begin_requests(2, "Atualizando resumos...");
-                        Task::batch([
-                            Task::perform(
-                                async move { c_today.get_today().await },
-                                Message::TodayLoaded,
-                            ),
-                            Task::perform(
-                                async move { c_sub.list_subjects(selected_sem).await },
-                                Message::SubjectsLoaded,
-                            ),
-                        ])
+                        Task::none()
                     }
                     Err(err) => {
                         self.handle_api_error(err);
@@ -1252,12 +1289,13 @@ impl App {
                 self.finish_request();
                 match result {
                     Ok(created) => {
+                        self.subject_assessments_cache.remove(&created.subject_id);
                         self.new_assessment_name.clear();
                         self.new_assessment_due_date.clear();
                         self.new_assessment_notes.clear();
                         self.info_message =
                             Some(format!("Avaliação \"{}\" adicionada.", created.name));
-                        self.refresh_workspace()
+                        self.refresh_opened_subject_and_today(Some(created.subject_id))
                     }
                     Err(err) => {
                         self.handle_api_error(err);
@@ -1281,8 +1319,12 @@ impl App {
                 self.finish_request();
                 match result {
                     Ok(()) => {
+                        let opened_id = self.opened_subject.as_ref().map(|d| d.subject.id);
+                        if let Some(sid) = opened_id {
+                            self.subject_assessments_cache.remove(&sid);
+                        }
                         self.info_message = Some("Avaliação excluída.".to_string());
-                        self.refresh_workspace()
+                        self.refresh_opened_subject_and_today(opened_id)
                     }
                     Err(err) => {
                         self.handle_api_error(err);
@@ -1433,9 +1475,23 @@ impl App {
             Message::TaskUpdated(result) => {
                 self.finish_request();
                 match result {
-                    Ok(_) => {
+                    Ok(updated) => {
+                        apply_task_update_locally(
+                            &mut self.tasks,
+                            &mut self.today_dashboard,
+                            self.task_filter,
+                            &updated,
+                        );
                         self.info_message = Some("Status da tarefa atualizado.".to_string());
-                        self.refresh_workspace()
+                        if let Some(client) = self.api.clone() {
+                            self.begin_requests(1, "Atualizando painel...");
+                            Task::perform(
+                                async move { client.get_today().await },
+                                Message::TodayLoaded,
+                            )
+                        } else {
+                            Task::none()
+                        }
                     }
                     Err(err) => {
                         self.handle_api_error(err);
@@ -1451,16 +1507,18 @@ impl App {
                 };
                 self.begin_requests(1, "Excluindo tarefa...");
                 Task::perform(
-                    async move { client.delete_task(id).await },
-                    Message::TaskDeleted,
+                    async move { (id, client.delete_task(id).await) },
+                    |(id, res)| Message::TaskDeleted(id, res),
                 )
             }
-            Message::TaskDeleted(result) => {
+            Message::TaskDeleted(id, result) => {
                 self.finish_request();
                 match result {
                     Ok(()) => {
+                        remove_task_locally(&mut self.tasks, &mut self.today_dashboard, id);
+                        self.expanded_task_ids.remove(&id);
                         self.info_message = Some("Tarefa excluída.".to_string());
-                        self.refresh_workspace()
+                        Task::none()
                     }
                     Err(err) => {
                         self.handle_api_error(err);
@@ -1637,15 +1695,6 @@ impl App {
 
         let mut right_col = column![].width(Length::Fill).height(Length::Fill);
 
-        if self.busy && !self.busy_message.is_empty() {
-            right_col = right_col.push(
-                container(text(&self.busy_message).size(12).color(p.farol_yellow))
-                    .padding([8, 20])
-                    .width(Length::Fill)
-                    .style(theme::banner_style(theme::Farol::Yellow)),
-            );
-        }
-
         if let Some(err) = &self.error_message {
             right_col = right_col.push(
                 container(
@@ -1742,12 +1791,189 @@ fn format_score_input(value: f64) -> String {
         .to_string()
 }
 
+fn apply_grade_summary_locally(
+    subjects: &mut [SubjectDashboardItem],
+    today_dashboard: &mut Option<TodayDashboardResponse>,
+    subject_id: Uuid,
+    summary: &SubjectGradeSummary,
+) {
+    for item in subjects.iter_mut() {
+        if item.subject.id == subject_id {
+            item.grade_summary = summary.clone();
+        }
+    }
+    if let Some(today) = today_dashboard.as_mut() {
+        for item in today.subjects.iter_mut() {
+            if item.subject.id == subject_id {
+                item.grade_summary = summary.clone();
+            }
+        }
+    }
+}
+
+fn task_matches_filter(filter: TaskFilter, status: TaskStatus) -> bool {
+    match filter {
+        TaskFilter::All => true,
+        TaskFilter::Todo => status == TaskStatus::Todo,
+        TaskFilter::InProgress => status == TaskStatus::InProgress,
+        TaskFilter::Done => status == TaskStatus::Done,
+    }
+}
+
+fn apply_task_update_locally(
+    tasks: &mut Vec<StudyTask>,
+    today_dashboard: &mut Option<TodayDashboardResponse>,
+    filter: TaskFilter,
+    updated: &StudyTask,
+) {
+    if task_matches_filter(filter, updated.status) {
+        if let Some(existing) = tasks.iter_mut().find(|t| t.id == updated.id) {
+            *existing = updated.clone();
+        } else {
+            tasks.push(updated.clone());
+        }
+    } else {
+        tasks.retain(|t| t.id != updated.id);
+    }
+
+    if let Some(today) = today_dashboard.as_mut() {
+        for item in today.prioritized_tasks.iter_mut() {
+            if item.task.id == updated.id {
+                item.task = updated.clone();
+            }
+        }
+    }
+}
+
+fn remove_task_locally(
+    tasks: &mut Vec<StudyTask>,
+    today_dashboard: &mut Option<TodayDashboardResponse>,
+    task_id: Uuid,
+) {
+    tasks.retain(|t| t.id != task_id);
+    if let Some(today) = today_dashboard.as_mut() {
+        today.prioritized_tasks.retain(|item| item.task.id != task_id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::load_window_icon;
+    use chrono::Utc;
+    use shared::dto::{SubjectDashboardItem, TodayDashboardResponse};
+    use shared::grades::{GradeStatus, SubjectGradeSummary};
+    use shared::models::{Subject, Task as StudyTask, TaskKind, TaskStatus};
+    use shared::priority::{PrioritizedTask, PriorityBucket};
+    use std::collections::HashMap;
+    use uuid::Uuid;
+
+    use crate::ui::TaskFilter;
+
+    use super::{
+        apply_grade_summary_locally, apply_task_update_locally, load_window_icon,
+        remove_task_locally,
+    };
+
+    fn sample_summary(status: GradeStatus, avg: Option<f64>) -> SubjectGradeSummary {
+        SubjectGradeSummary {
+            passing_grade: 6.0,
+            earned_points: avg.unwrap_or(0.0) * 0.5,
+            completed_weight: 0.5,
+            remaining_weight: 0.5,
+            current_average: avg,
+            projected_minimum: avg.unwrap_or(0.0) * 0.5,
+            projected_maximum: 10.0,
+            needed_average_on_remaining: Some(5.0),
+            status,
+            nodes: Vec::new(),
+            leaf_effective_weights: HashMap::new(),
+        }
+    }
+
+    fn sample_task(id: Uuid, status: TaskStatus) -> StudyTask {
+        StudyTask {
+            id,
+            subject_id: None,
+            assessment_id: None,
+            title: "Entrega".to_string(),
+            description: None,
+            kind: TaskKind::Delivery,
+            status,
+            due_at: None,
+            effort: 2,
+            manual_boost: 0,
+        }
+    }
 
     #[test]
     fn embedded_window_icon_decodes_cleanly() {
         assert!(load_window_icon().is_some());
+    }
+
+    #[test]
+    fn apply_grade_summary_updates_subjects_and_today_in_place() {
+        let subject_id = Uuid::new_v4();
+        let subject = Subject {
+            id: subject_id,
+            semester_id: Uuid::new_v4(),
+            name: "Linguagem de Programação".to_string(),
+            code: Some("1CCOA".to_string()),
+            passing_grade: 6.0,
+            color_hex: None,
+        };
+        let initial = sample_summary(GradeStatus::AtRisk, Some(4.5));
+        let updated = sample_summary(GradeStatus::OnTrack, Some(8.2));
+
+        let mut subjects = vec![SubjectDashboardItem {
+            subject: subject.clone(),
+            grade_summary: initial.clone(),
+        }];
+        let mut today = Some(TodayDashboardResponse {
+            generated_at: Utc::now(),
+            active_semester: None,
+            prioritized_tasks: Vec::new(),
+            subjects: vec![SubjectDashboardItem {
+                subject,
+                grade_summary: initial,
+            }],
+        });
+
+        apply_grade_summary_locally(&mut subjects, &mut today, subject_id, &updated);
+
+        assert_eq!(subjects[0].grade_summary.status, GradeStatus::OnTrack);
+        assert_eq!(subjects[0].grade_summary.current_average, Some(8.2));
+        let today_ref = today.as_ref().unwrap();
+        assert_eq!(today_ref.subjects[0].grade_summary.status, GradeStatus::OnTrack);
+    }
+
+    #[test]
+    fn apply_task_update_and_remove_update_local_lists_without_refetch() {
+        let id = Uuid::new_v4();
+        let todo = sample_task(id, TaskStatus::Todo);
+        let done = sample_task(id, TaskStatus::Done);
+
+        let mut tasks = vec![todo.clone()];
+        let mut today = Some(TodayDashboardResponse {
+            generated_at: Utc::now(),
+            active_semester: None,
+            prioritized_tasks: vec![PrioritizedTask {
+                task: todo,
+                score: 50.0,
+                bucket: PriorityBucket::Today,
+                reasons: Vec::new(),
+            }],
+            subjects: Vec::new(),
+        });
+
+        // Quando o filtro é Todo, marcar como Done remove da lista filtrada e atualiza Today
+        apply_task_update_locally(&mut tasks, &mut today, TaskFilter::Todo, &done);
+        assert!(tasks.is_empty());
+        assert_eq!(today.as_ref().unwrap().prioritized_tasks[0].task.status, TaskStatus::Done);
+
+        // Quando o filtro é All, mantém na lista e remove_task_locally limpa tudo
+        apply_task_update_locally(&mut tasks, &mut today, TaskFilter::All, &done);
+        assert_eq!(tasks.len(), 1);
+        remove_task_locally(&mut tasks, &mut today, id);
+        assert!(tasks.is_empty());
+        assert!(today.as_ref().unwrap().prioritized_tasks.is_empty());
     }
 }
