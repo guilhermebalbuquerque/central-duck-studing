@@ -51,5 +51,22 @@ fn main() {
             }
         }
         println!("cargo:warning=windres não encontrado; ícone do executável Windows não embutido.");
+    } else if target_env == "msvc" {
+        let res_path = out_dir.join("app_res.res");
+        if let Ok(status) = Command::new("rc.exe")
+            .arg("/nologo")
+            .arg("/I")
+            .arg(&assets_dir)
+            .arg("/fo")
+            .arg(&res_path)
+            .arg(&rc_path)
+            .status()
+        {
+            if status.success() {
+                println!("cargo:rustc-link-arg-bin=desktop={}", res_path.display());
+                return;
+            }
+        }
+        println!("cargo:warning=rc.exe não encontrado; ícone do executável Windows não embutido.");
     }
 }

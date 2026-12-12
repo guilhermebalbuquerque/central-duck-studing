@@ -7,6 +7,7 @@
 **Organizador acadêmico multiplataforma escrito 100% em Rust — com cliente desktop nativo, calculadora hierárquica de notas e motor explicável de prioridade diária.**
 
 [![CI](https://github.com/guilhermebalbuquerque/central-duck-studing/actions/workflows/ci.yml/badge.svg)](https://github.com/guilhermebalbuquerque/central-duck-studing/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/guilhermebalbuquerque/central-duck-studing?style=flat-square&label=Release)](https://github.com/guilhermebalbuquerque/central-duck-studing/releases/latest)
 ![Rust](https://img.shields.io/badge/Rust-2021-18181B?style=flat-square&logo=rust&logoColor=white)
 ![Axum](https://img.shields.io/badge/Axum-0.8-18181B?style=flat-square&logo=rust&logoColor=white)
 ![SQLx](https://img.shields.io/badge/SQLx-0.8-18181B?style=flat-square&logo=postgresql&logoColor=white)
@@ -163,7 +164,13 @@ flowchart LR
 
 ## Início Rápido
 
-### Pré-requisitos
+### Download Pronto (Windows & Linux)
+Baixe o executável pré-compilado na aba **[Releases](https://github.com/guilhermebalbuquerque/central-duck-studing/releases/latest)**:
+- **Windows (`x86_64`):** `central-duck-studing-windows-x86_64.zip` — extraia e execute `central-duck-studing.exe` *(como é um binário open-source sem certificado pago de assinatura, o Windows SmartScreen pode exibir um aviso na primeira abertura)*.
+- **Linux (`x86_64`):** `central-duck-studing-linux-x86_64.tar.gz` — extraia e execute `./central-duck-studing`.
+- **Verificação de integridade:** valide o download comparando o hash com `SHA256SUMS.txt`.
+
+### Compilar localmente (Pré-requisitos)
 - **Rust toolchain** estável (`rustup` / `cargo`)
 - Banco **PostgreSQL** (recomendado: [Neon Free Tier](https://neon.tech) com `sslmode=require`)
 - No **Linux**, bibliotecas de sistema para `iced` e `keyring` (veja os comandos prontos para `apt` / `dnf` em [`docs/SETUP_DEPLOY.md`](docs/SETUP_DEPLOY.md))
