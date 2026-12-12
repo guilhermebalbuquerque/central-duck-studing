@@ -241,17 +241,20 @@ O workspace possui testes automatizados em todos os 3 crates, executados automat
 - **`crates/server` (7 testes):** Argon2id, determinismo de tokens/hashes SHA-256, validação de credenciais e `DATABASE_URL`, flag `ALLOW_REGISTRATION`, rate limiter isolado por chave e precedência de `PORT`.
 - **`crates/desktop` (10 testes):** decodificação do ícone embutido, estados do farol semáforo, parsing seguro de cores/decimais/prazos BR+ISO, renderização estruturada de instruções (seções, listas e tabelas), atualizações locais otimistas de notas/tarefas e **teste de regressão de glifos Unicode** para garantir renderização limpa sem caixas quebradas (`□`).
 
+> [!NOTE]
+> **Convenção de commits:** embora a interface e a documentação principal estejam em Português (Brasil), todo o histórico de commits é mantido em **inglês** (padrão *Conventional Commits*: `feat`, `fix`, `perf`, `docs`, `chore`) para facilitar a compreensão internacional e o acompanhamento por qualquer desenvolvedor.
+
 ---
 
 ## Roadmap
 
 ### v1 — Fundação & Desktop Nativo (Concluído)
-- [x] Domínio compartilhado em Rust (`shared`) com calculadora hierárquica de notas e motor explicável de prioridade
-- [x] API REST segura (`Axum 0.8` + `SQLx 0.8`) com Argon2id, sessões revogáveis e deploy gratuito (Neon + Render)
-- [x] Cliente desktop nativo (`iced 0.13`) para Windows e Linux com cofre do SO (`keyring`)
+- [x] Domínio compartilhado em Rust (`shared`) com calculadora hierárquica de notas, simulador "E se?" e motor explicável de prioridade
+- [x] API REST segura (`Axum 0.8` + `SQLx 0.8`) com Argon2id, sessões revogáveis, trava `ALLOW_REGISTRATION` e deploy gratuito (Neon + Render)
+- [x] Cliente desktop nativo (`iced 0.13`) para Windows e Linux com cofre do SO (`keyring`), edição inline de tarefas e gestão de sessões/dispositivos
+- [x] Importador **"Colar do Moodle"** com prévia editável, deduplicação transacional e renderização rica de instruções (seções, listas e tabelas)
 - [x] Redesign minimalista com **Modo Escuro Grafite / Modo Claro Papel**, **Farol Semáforo** e ícone próprio
-- [x] Pipeline de CI no GitHub Actions com suíte automatizada nos 3 crates
-- [x] Galeria de capturas de tela da interface em `docs/screenshots/`
+- [x] Pipeline de CI no GitHub Actions com suíte automatizada nos 3 crates e galeria de capturas em `docs/screenshots/`
 
 ### v2+ — Expansão Planejada
 - [ ] Aplicativo mobile consumindo a mesma API REST
