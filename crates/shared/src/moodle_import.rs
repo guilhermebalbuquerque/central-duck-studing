@@ -243,6 +243,29 @@ fn parse_single_activity_page(
     reference_local: DateTime<FixedOffset>,
     subjects: &[Subject],
 ) -> Vec<RawParsedItem> {
+    // Se o usuário copiou a página inteira (Ctrl+A), ancora no cabeçalho do curso
+    // (ex.: "1CCOA - Cálculo Computacional e Estatística 2026/2") — sempre ANTES de
+    // "Aberto:"/"Vencimento:" e sem confundir com linhas explícitas "Curso: ..." — para
+    // descartar todo o menu superior ("SPTech", "Serviços Digitais", "E-mail", "Portal TOTVS", etc.).
+    let before_dates_limit = lines
+        .iter()
+        .position(|l| {
+            let n = normalize_for_match(l);
+            n.starts_with("aberto ")
+                || n.starts_with("vencimento ")
+                || n.starts_with("data de entrega ")
+        })
+        .unwrap_or(lines.len())
+        .min(40);
+    let start_idx = (0..before_dates_limit)
+        .find(|&idx| {
+            let l = &lines[idx];
+            !l.is_empty()
+                && strip_label_prefix(l, &["curso:", "disciplina:"]).is_none()
+                && looks_like_course_header_line(l, subjects)
+        })
+        .unwrap_or(0);
+
     let mut title = String::new();
     let mut due_at = None;
     let mut raw_course = None;
@@ -251,9 +274,9 @@ fn parse_single_activity_page(
     let mut in_footer_table = false;
     let mut expect_due_on_next_line = false;
 
-    for line in lines {
+    for line in &lines[start_idx..] {
         if line.is_empty() {
-            if passed_due_or_open && !in_footer_table && !desc_lines.is_empty() {
+            if !in_footer_table && !desc_lines.is_empty() {
                 desc_lines.push(String::new());
             }
             continue;
@@ -326,16 +349,20 @@ fn parse_single_activity_page(
             if looks_like_section_breadcrumb_line(line) {
                 continue;
             }
+            if is_counter_badge_line(line) {
+                continue;
+            }
             if !norm.starts_with("arquivo ") {
                 title = collapse_spaces(line);
                 continue;
             }
         }
 
-        // Evita duplicar o título repetido (breadcrumb + <h1>) como primeira linha da descrição
-        if desc_lines.is_empty()
-            && !title.is_empty()
-            && normalize_for_match(line) == normalize_for_match(&title)
+        // Evita duplicar o título repetido (breadcrumb + <h1>) ou rótulos de conclusão logo abaixo do título
+        if !title.is_empty()
+            && desc_lines.is_empty()
+            && (normalize_for_match(line) == normalize_for_match(&title)
+                || is_activity_header_chrome(line))
         {
             continue;
         }
@@ -347,11 +374,7 @@ fn parse_single_activity_page(
         return Vec::new();
     }
 
-    let description = if desc_lines.is_empty() {
-        None
-    } else {
-        Some(desc_lines.join("\n").trim().to_string())
-    };
+    let description = format_description_lines(&desc_lines);
 
     vec![RawParsedItem {
         title,
@@ -360,6 +383,179 @@ fn parse_single_activity_page(
         raw_course,
         raw_kind_hint: None,
     }]
+}
+
+fn is_counter_badge_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty() && trimmed.len() <= 3 && trimmed.chars().all(|c| c.is_ascii_digit())
+}
+
+fn is_activity_header_chrome(line: &str) -> bool {
+    let norm = normalize_for_match(line);
+    matches!(
+        norm.as_str(),
+        "condicoes de conclusao"
+            | "marcar como feito"
+            | "feito"
+            | "pendente"
+            | "pendente receber nota"
+            | "receber nota"
+            | "fazer um envio"
+            | "visualizar"
+            | "concluido"
+    ) || norm.starts_with("feito ")
+        || norm.starts_with("pendente ")
+}
+
+/// Remove ou converte caracteres que o motor de fontes desktop renderiza como quadrados (`□`),
+/// preservando acentuação PT-BR e legibilidade.
+pub fn sanitize_display_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\u{00A0}' => out.push(' '),
+            '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\r' => {}
+            '•' | '·' => out.push('-'),
+            '—' | '–' => out.push('-'),
+            '→' => out.push_str("->"),
+            '“' | '”' => out.push('"'),
+            '‘' | '’' => out.push('\''),
+            '…' => out.push_str("..."),
+            '\t' => out.push('\t'),
+            c if c.is_control() && c != '\n' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn starts_with_numbered_item(s: &str) -> bool {
+    let trimmed = s.trim_start();
+    let mut chars = trimmed.chars().peekable();
+    let mut digits = 0;
+    while let Some(&c) = chars.peek() {
+        if c.is_ascii_digit() {
+            digits += 1;
+            chars.next();
+        } else {
+            break;
+        }
+    }
+    if digits == 0 || digits > 2 {
+        return false;
+    }
+    matches!(chars.next(), Some('.') | Some(')')) && matches!(chars.next(), Some(' '))
+}
+
+fn split_tab_grid_line(line: &str) -> Vec<String> {
+    if !line.contains('\t') {
+        return vec![line.to_string()];
+    }
+
+    let parts: Vec<&str> = line
+        .split('\t')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.len() <= 1 {
+        return parts.into_iter().map(str::to_string).collect();
+    }
+
+    // Se o lado direito de uma divisão por TAB começar com item numerado (ex: "O que aconteceu?\t2. Diagnóstica"),
+    // separa em linhas individuais para que cartões lado a lado virem uma lista vertical legível.
+    if parts.iter().skip(1).any(|p| starts_with_numbered_item(p)) {
+        return parts.into_iter().map(str::to_string).collect();
+    }
+
+    // Caso contrário, trata como linha tabular de 2+ colunas ("| col1 | col2 | col3 |") sem TAB.
+    vec![format!("| {} |", parts.join(" | "))]
+}
+
+fn looks_like_section_heading(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.len() > 75 {
+        return false;
+    }
+    if trimmed.starts_with('|')
+        || trimmed.starts_with("- ")
+        || starts_with_numbered_item(trimmed)
+    {
+        return false;
+    }
+    if trimmed.ends_with(':') {
+        return true;
+    }
+    let words = trimmed.split_whitespace().count();
+    let ends_sentence = trimmed.ends_with('.') || trimmed.ends_with('?') || trimmed.ends_with('!');
+    words <= 9 && !ends_sentence && trimmed.chars().next().is_some_and(char::is_uppercase)
+}
+
+fn format_description_lines(raw_lines: &[String]) -> Option<String> {
+    let mut expanded: Vec<String> = Vec::new();
+    for raw in raw_lines {
+        let cleaned = sanitize_display_text(raw);
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() {
+            expanded.push(String::new());
+            continue;
+        }
+        if is_activity_header_chrome(trimmed) {
+            continue;
+        }
+        for piece in split_tab_grid_line(trimmed) {
+            let clean_piece = piece.replace('\t', "  ");
+            expanded.push(clean_piece.trim().to_string());
+        }
+    }
+
+    let mut formatted: Vec<String> = Vec::new();
+    let mut prev_was_table = false;
+
+    for line in expanded {
+        if line.is_empty() {
+            if !formatted.is_empty() && formatted.last().is_some_and(|l| !l.is_empty()) {
+                formatted.push(String::new());
+            }
+            prev_was_table = false;
+            continue;
+        }
+
+        let is_table = line.starts_with('|') && line.ends_with('|');
+
+        // Espaço antes de iniciar uma tabela ou logo após terminar uma tabela
+        if is_table && !prev_was_table {
+            if !formatted.is_empty() && formatted.last().is_some_and(|l| !l.is_empty()) {
+                formatted.push(String::new());
+            }
+        } else if !is_table && prev_was_table {
+            if formatted.last().is_some_and(|l| !l.is_empty()) {
+                formatted.push(String::new());
+            }
+        } else if !is_table && looks_like_section_heading(&line) {
+            // Respiro visual antes de subtítulos/seções (ex.: "A base de dados", "Entregáveis finais e regras")
+            if !formatted.is_empty() && formatted.last().is_some_and(|l| !l.is_empty()) {
+                let prev_is_heading = formatted
+                    .last()
+                    .is_some_and(|prev| looks_like_section_heading(prev));
+                if !prev_is_heading {
+                    formatted.push(String::new());
+                }
+            }
+        }
+
+        formatted.push(line);
+        prev_was_table = is_table;
+    }
+
+    while formatted.last().is_some_and(|l| l.is_empty()) {
+        formatted.pop();
+    }
+
+    if formatted.is_empty() {
+        None
+    } else {
+        Some(formatted.join("\n"))
+    }
 }
 
 fn parse_timeline_or_upcoming(
@@ -731,6 +927,11 @@ fn is_ui_noise_line(line: &str) -> bool {
             | "pagina inicial"
             | "painel"
             | "meus cursos"
+            | "sptech"
+            | "servicos digitais"
+            | "e mail"
+            | "email"
+            | "portal totvs"
             | "ir para o conteudo principal"
             | "alternar menu"
             | "notificacoes"
@@ -1354,5 +1555,62 @@ sexta-feira, 18 dez. 2026, 23:59
             parsed[0].due_at,
             Some(Utc.with_ymd_and_hms(2026, 12, 19, 2, 59, 0).unwrap())
         );
+    }
+
+    #[test]
+    fn parses_ctrl_a_sptech_page_without_menu_noise_or_tabs() {
+        let subjects = sample_subjects();
+        // Reproduz literalmente o Ctrl+A real do print do usuário no Moodle SPTech
+        let text = "\
+SPTech
+Serviços Digitais
+E-mail
+Portal TOTVS
+4
+1CCOA - Cálculo Computacional e Estatística 2026/2
+Aula 31 - 08/12/2026
+Mini Desafio - Fluxo de Dados  (e-commerce)
+Mini Desafio - Fluxo de Dados  (e-commerce)
+Condições de conclusão
+Mini Desafio: As 4 Análises no E-commerce (Olist)
+Você acaba de entrar como analista de dados na Olist.
+1. Descritiva
+O que aconteceu?\t2. Diagnóstica
+Por que aconteceu?\t3. Preditiva
+O que vai acontecer?\t4. Prescritiva
+O que devemos fazer?
+A base de dados
+Use a Brazilian E-Commerce Public Dataset by Olist.
+Arquivo\tO que tem\tChave para juntar
+olist_orders_dataset\tStatus do pedido e datas\torder_id, customer_id
+olist_order_items_dataset\tItens de cada pedido\torder_id, product_id, seller_id
+Atenção a duas armadilhas:
+Use customer_unique_id para contar clientes.
+Entregáveis finais e regras
+O que entregar:
+Notebook ou projeto (Python, ou R).
+Editar envio
+Remover envio
+Status de envio
+Enviado para avaliação
+";
+
+        let parsed = parse_moodle_text(text, brt_ref(2026, 12, 12), &subjects, &[]);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].title, "Mini Desafio - Fluxo de Dados (e-commerce)");
+        assert_eq!(parsed[0].matched_subject_id, Some(subjects[1].id));
+
+        let desc = parsed[0].description.as_deref().unwrap_or("");
+        assert!(!desc.contains('\t'), "descrição não pode conter TABs");
+        assert!(!desc.contains("Serviços Digitais"));
+        assert!(!desc.contains("Portal TOTVS"));
+        assert!(!desc.contains("Condições de conclusão"));
+        assert!(!desc.contains("Status de envio"));
+        assert!(desc.starts_with("Mini Desafio: As 4 Análises no E-commerce (Olist)"));
+        assert!(desc.lines().any(|l| l == "2. Diagnóstica"));
+        assert!(desc.lines().any(|l| l == "3. Preditiva"));
+        assert!(desc.lines().any(|l| l == "4. Prescritiva"));
+        assert!(desc.contains("| Arquivo | O que tem | Chave para juntar |"));
+        assert!(desc.contains("| olist_orders_dataset | Status do pedido e datas | order_id, customer_id |"));
     }
 }

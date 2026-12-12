@@ -6,12 +6,13 @@ pub mod today;
 
 use std::fmt;
 
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, Utc};
 use iced::widget::image::Handle;
-use iced::widget::{container, row, text, Space};
+use iced::widget::{container, horizontal_rule, row, text, Column, Row, Space};
 use iced::{Alignment, Color, Element, Length};
 use shared::grades::GradeStatus;
 use shared::models::{AssessmentKind, Task, TaskKind, TaskStatus};
+use shared::moodle_import::sanitize_display_text;
 use shared::presets::GradingPreset;
 use shared::priority::PriorityBucket;
 use uuid::Uuid;
@@ -412,12 +413,27 @@ pub fn parse_optional_date(raw: &str) -> Result<Option<NaiveDate>, String> {
 }
 
 pub fn parse_optional_due_at(raw: &str) -> Result<Option<DateTime<Utc>>, String> {
-    let Some(date) = parse_optional_date(raw)? else {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
         return Ok(None);
-    };
-    let naive_dt = date
-        .and_hms_opt(23, 59, 0)
-        .ok_or_else(|| "Horário inválido para a data informada.".to_string())?;
+    }
+
+    let naive_dt = NaiveDateTime::parse_from_str(trimmed, "%d/%m/%Y %H:%M")
+        .or_else(|_| NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M"))
+        .or_else(|_| {
+            NaiveDate::parse_from_str(trimmed, "%d/%m/%Y")
+                .or_else(|_| NaiveDate::parse_from_str(trimmed, "%Y-%m-%d"))
+                .and_then(|d| {
+                    d.and_hms_opt(23, 59, 0)
+                        .ok_or_else(|| NaiveDate::parse_from_str("x", "%Y-%m-%d").unwrap_err())
+                })
+        })
+        .map_err(|_| {
+            format!(
+                "Prazo inválido \"{trimmed}\". Use DD/MM/AAAA HH:MM ou AAAA-MM-DD."
+            )
+        })?;
+
     let local_dt = naive_dt
         .and_local_timezone(Local)
         .earliest()
@@ -437,20 +453,280 @@ pub fn format_datetime_br(dt: DateTime<Utc>) -> String {
 }
 
 pub fn preview_description(desc: &str) -> String {
-    let first_line = desc
+    let sanitized = sanitize_display_text(desc);
+    let first_line = sanitized
         .lines()
-        .map(str::trim)
+        .map(|l| l.replace('\t', " | "))
+        .map(|l| l.trim().trim_matches('|').trim().to_string())
         .find(|line| !line.is_empty())
-        .unwrap_or("");
+        .unwrap_or_default();
     let chars: Vec<char> = first_line.chars().collect();
     if chars.len() > 95 {
         let truncated: String = chars[..95].iter().collect();
         format!("{truncated}...")
-    } else if desc.lines().filter(|l| !l.trim().is_empty()).count() > 1 {
+    } else if sanitized.lines().filter(|l| !l.trim().is_empty()).count() > 1 {
         format!("{first_line}...")
     } else {
-        first_line.to_string()
+        first_line
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DescriptionBlock {
+    Heading(String),
+    ListItem { marker: String, text: String },
+    Table(Vec<Vec<String>>),
+    Paragraph(String),
+}
+
+fn split_table_row(line: &str) -> Option<Vec<String>> {
+    let trimmed = line.trim();
+    if trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len() >= 3 {
+        let cells: Vec<String> = trimmed[1..trimmed.len() - 1]
+            .split('|')
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .collect();
+        if cells.len() >= 2 {
+            return Some(cells);
+        }
+    }
+    if trimmed.contains('\t') {
+        let cells: Vec<String> = trimmed
+            .split('\t')
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .collect();
+        if cells.len() >= 2 {
+            return Some(cells);
+        }
+    }
+    None
+}
+
+fn split_list_item(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix("- ") {
+        let body = rest.trim();
+        if !body.is_empty() {
+            return Some(("-".to_string(), body.to_string()));
+        }
+    }
+    let mut chars = trimmed.chars().peekable();
+    let mut num = String::new();
+    while let Some(&c) = chars.peek() {
+        if c.is_ascii_digit() && num.len() < 2 {
+            num.push(c);
+            chars.next();
+        } else {
+            break;
+        }
+    }
+    if !num.is_empty() && matches!(chars.peek(), Some('.') | Some(')')) {
+        let sep = chars.next().unwrap();
+        if matches!(chars.peek(), Some(' ')) {
+            let rest: String = chars.collect();
+            let body = rest.trim();
+            if !body.is_empty() {
+                return Some((format!("{num}{sep}"), body.to_string()));
+            }
+        }
+    }
+    None
+}
+
+fn is_description_heading(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.len() > 78 {
+        return false;
+    }
+    if split_list_item(trimmed).is_some() || split_table_row(trimmed).is_some() {
+        return false;
+    }
+    if trimmed.ends_with(':') {
+        return true;
+    }
+    let words = trimmed.split_whitespace().count();
+    let ends_sentence = trimmed.ends_with('.') || trimmed.ends_with('?') || trimmed.ends_with('!');
+    words <= 9 && !ends_sentence && trimmed.chars().next().is_some_and(char::is_uppercase)
+}
+
+/// Converte o texto da descrição em blocos estruturados (seções, listas, tabelas e parágrafos),
+/// garantindo remoção defensiva de TABs e caracteres não suportados pela fonte.
+pub fn parse_description_blocks(desc: &str) -> Vec<DescriptionBlock> {
+    let sanitized = sanitize_display_text(desc);
+    let mut lines: Vec<String> = Vec::new();
+    for raw in sanitized.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        // Defesa extra para tarefas antigas com grid numerado separado por TAB ("O que aconteceu?\t2. Diagnóstica")
+        if trimmed.contains('\t') {
+            let parts: Vec<&str> = trimmed
+                .split('\t')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .collect();
+            if parts.len() >= 2 && parts.iter().skip(1).any(|p| split_list_item(p).is_some()) {
+                for p in parts {
+                    lines.push(p.to_string());
+                }
+                continue;
+            }
+        }
+        lines.push(trimmed.to_string());
+    }
+
+    let mut blocks: Vec<DescriptionBlock> = Vec::new();
+    let mut i = 0;
+
+    while i < lines.len() {
+        let line = &lines[i];
+        if line.is_empty() {
+            i += 1;
+            continue;
+        }
+
+        // Agrupa linhas tabulares consecutivas em uma única tabela visual
+        if split_table_row(line).is_some() {
+            let mut rows = Vec::new();
+            while i < lines.len() {
+                if let Some(cells) = split_table_row(&lines[i]) {
+                    rows.push(cells);
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            if rows.len() >= 2 {
+                blocks.push(DescriptionBlock::Table(rows));
+            } else if let Some(single) = rows.into_iter().next() {
+                blocks.push(DescriptionBlock::Paragraph(single.join("  |  ")));
+            }
+            continue;
+        }
+
+        if let Some((marker, body)) = split_list_item(line) {
+            blocks.push(DescriptionBlock::ListItem {
+                marker,
+                text: body.replace('\t', "  "),
+            });
+            i += 1;
+            continue;
+        }
+
+        if is_description_heading(line) {
+            blocks.push(DescriptionBlock::Heading(line.replace('\t', "  ")));
+            i += 1;
+            continue;
+        }
+
+        blocks.push(DescriptionBlock::Paragraph(line.replace('\t', "  ")));
+        i += 1;
+    }
+
+    blocks
+}
+
+pub fn render_task_description<'a>(desc: &'a str, p: theme::Palette) -> Element<'a, Message> {
+    let blocks = parse_description_blocks(desc);
+    let mut col = Column::new().spacing(6).width(Length::Fill);
+
+    for (idx, block) in blocks.into_iter().enumerate() {
+        match block {
+            DescriptionBlock::Heading(title) => {
+                if idx > 0 {
+                    col = col.push(Space::with_height(4));
+                }
+                col = col.push(
+                    text(title)
+                        .size(13)
+                        .font(theme::font_semibold())
+                        .color(p.text_primary),
+                );
+            }
+            DescriptionBlock::ListItem { marker, text: body } => {
+                let item_row = row![
+                    Space::with_width(6),
+                    text(marker)
+                        .size(12)
+                        .font(theme::font_semibold())
+                        .color(p.text_muted),
+                    text(body)
+                        .size(13)
+                        .color(p.text_primary)
+                        .width(Length::Fill),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Start);
+                col = col.push(item_row);
+            }
+            DescriptionBlock::Table(rows) => {
+                let mut table_col = Column::new().spacing(0).width(Length::Fill);
+                for (row_idx, cells) in rows.into_iter().enumerate() {
+                    if row_idx > 0 {
+                        table_col = table_col.push(horizontal_rule(1));
+                    }
+                    let is_header = row_idx == 0;
+                    let col_count = cells.len();
+                    let mut r = Row::new().spacing(12).align_y(Alignment::Start);
+                    for (col_idx, cell) in cells.into_iter().enumerate() {
+                        let portion: u16 = match (col_count, col_idx) {
+                            (3, 0) => 2,
+                            (3, 1) => 3,
+                            (3, 2) => 2,
+                            (2, 0) => 2,
+                            (2, 1) => 3,
+                            _ => 1,
+                        };
+                        let cell_widget = if is_header || col_idx == 0 {
+                            text(cell)
+                                .size(12)
+                                .font(theme::font_semibold())
+                                .color(p.text_primary)
+                                .width(Length::FillPortion(portion))
+                        } else {
+                            text(cell)
+                                .size(12)
+                                .color(p.text_muted)
+                                .width(Length::FillPortion(portion))
+                        };
+                        r = r.push(cell_widget);
+                    }
+                    let row_container = container(r)
+                        .padding([7, 10])
+                        .width(Length::Fill)
+                        .style(if is_header {
+                            theme::subcard_style
+                        } else {
+                            theme::card_style
+                        });
+                    table_col = table_col.push(row_container);
+                }
+
+                if idx > 0 {
+                    col = col.push(Space::with_height(4));
+                }
+                col = col.push(
+                    container(table_col)
+                        .width(Length::Fill)
+                        .style(theme::card_style),
+                );
+                col = col.push(Space::with_height(4));
+            }
+            DescriptionBlock::Paragraph(body) => {
+                col = col.push(text(body).size(13).color(p.text_primary));
+            }
+        }
+    }
+
+    container(col)
+        .padding(14)
+        .width(Length::Fill)
+        .style(theme::subcard_style)
+        .into()
 }
 
 #[cfg(test)]
@@ -473,6 +749,45 @@ mod tests {
         assert_eq!(preview_description("Linha 1\nLinha 2"), "Linha 1...");
         let long = "a".repeat(120);
         assert!(preview_description(&long).ends_with("..."));
+        assert!(!preview_description("Col1\tCol2\nLinha 2").contains('\t'));
+    }
+
+    #[test]
+    fn parse_description_blocks_builds_headings_lists_and_tables_without_tabs() {
+        let sample = "\
+Mini Desafio: As 4 Análises
+Você acaba de entrar como analista.
+1. Descritiva
+O que aconteceu?\t2. Diagnóstica
+A base de dados
+| Arquivo | O que tem | Chave para juntar |
+| olist_orders_dataset | Status do pedido | order_id |
+";
+        let blocks = parse_description_blocks(sample);
+        assert!(matches!(blocks[0], DescriptionBlock::Heading(_)));
+        assert!(matches!(blocks[1], DescriptionBlock::Paragraph(_)));
+        assert!(matches!(
+            blocks[2],
+            DescriptionBlock::ListItem { ref marker, .. } if marker == "1."
+        ));
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            DescriptionBlock::ListItem { marker, text }
+            if marker == "2." && text == "Diagnóstica"
+        )));
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            DescriptionBlock::Table(rows) if rows.len() == 2 && rows[0].len() == 3
+        )));
+    }
+
+    #[test]
+    fn parse_optional_due_at_accepts_br_and_iso_formats() {
+        assert!(parse_optional_due_at("").unwrap().is_none());
+        assert!(parse_optional_due_at("2026-12-18").unwrap().is_some());
+        assert!(parse_optional_due_at("18/12/2026 23:59").unwrap().is_some());
+        assert!(parse_optional_due_at("2026-12-18 19:30").unwrap().is_some());
+        assert!(parse_optional_due_at("invalido").is_err());
     }
 
     #[test]

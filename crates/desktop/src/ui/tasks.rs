@@ -12,8 +12,8 @@ use uuid::Uuid;
 
 use crate::ui::{
     farol_indicator, format_datetime_br, next_task_status, next_task_status_action_label,
-    parse_hex_color, preview_description, task_farol, task_kind_label, task_status_label, theme,
-    EffortOption, SubjectOption, TaskFilter, TaskKindOption,
+    parse_hex_color, preview_description, render_task_description, task_farol, task_kind_label,
+    task_status_label, theme, EffortOption, SubjectOption, TaskFilter, TaskKindOption,
 };
 use crate::{App, Message};
 
@@ -155,14 +155,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     draft.parsed.duplicate_status,
                     ImportDuplicateStatus::Duplicate { .. }
                 );
-                let due_label = match draft.parsed.due_at {
-                    Some(dt) => format!("Prazo: {}", format_datetime_br(dt)),
-                    None => "Sem prazo detectado".to_string(),
-                };
                 let mut meta_parts = vec![
                     task_kind_label(draft.parsed.kind).to_string(),
                     format!("Esforço {}/5", draft.parsed.effort),
-                    due_label,
                 ];
                 if let Some(raw_course) = &draft.parsed.raw_course {
                     meta_parts.push(format!("Moodle: {raw_course}"));
@@ -180,27 +175,44 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     .cloned()
                     .or_else(|| subject_options.first().cloned());
 
+                let mut info_col = column![
+                    row![
+                        text_input("Título da atividade", &draft.title_input)
+                            .on_input(move |val| Message::SetMoodleImportItemTitle(idx, val))
+                            .style(theme::input_style)
+                            .padding([6, 9])
+                            .size(13)
+                            .width(Length::Fill),
+                        status_text,
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    text(meta_parts.join("  |  "))
+                        .size(11)
+                        .color(p.text_muted),
+                ]
+                .spacing(4)
+                .width(Length::FillPortion(4));
+
+                if let Some(desc) = &draft.parsed.description {
+                    info_col = info_col.push(
+                        text(preview_description(desc))
+                            .size(11)
+                            .color(p.text_muted),
+                    );
+                }
+
                 let row_content = row![
                     checkbox("", draft.selected)
                         .on_toggle(move |checked| Message::ToggleMoodleImportItem(idx, checked))
                         .style(theme::checkbox_style),
-                    column![
-                        row![
-                            text(&draft.parsed.title)
-                                .size(14)
-                                .font(theme::font_semibold())
-                                .color(p.text_primary)
-                                .width(Length::Fill),
-                            status_text,
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                        text(meta_parts.join("  |  "))
-                            .size(11)
-                            .color(p.text_muted),
-                    ]
-                    .spacing(3)
-                    .width(Length::FillPortion(3)),
+                    info_col,
+                    text_input("Prazo (opcional)", &draft.due_input)
+                        .on_input(move |val| Message::SetMoodleImportItemDue(idx, val))
+                        .style(theme::input_style)
+                        .padding([6, 8])
+                        .size(12)
+                        .width(Length::FillPortion(2)),
                     pick_list(
                         subject_options.clone(),
                         chosen_subject,
@@ -494,12 +506,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             let mut card_col = column![top_row].spacing(8);
             if let Some(desc) = &task.description {
                 if expanded {
-                    card_col = card_col.push(
-                        container(text(desc).size(13).color(p.text_primary))
-                            .padding(12)
-                            .width(Length::Fill)
-                            .style(theme::subcard_style),
-                    );
+                    card_col = card_col.push(render_task_description(desc, p));
                 } else {
                     card_col = card_col.push(
                         text(preview_description(desc))

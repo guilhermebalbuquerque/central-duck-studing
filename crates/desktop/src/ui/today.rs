@@ -12,8 +12,8 @@ use uuid::Uuid;
 use crate::ui::theme::{Farol, Palette};
 use crate::ui::{
     farol_indicator, format_datetime_br, grade_farol, next_task_status,
-    next_task_status_action_label, parse_hex_color, preview_description, task_farol_from_bucket,
-    task_kind_label, theme,
+    next_task_status_action_label, parse_hex_color, preview_description, render_task_description,
+    task_farol_from_bucket, task_kind_label, theme,
 };
 use crate::{App, Message, Tab};
 
@@ -326,12 +326,7 @@ fn task_card<'a>(
 
     if let Some(desc) = &task.description {
         if expanded {
-            content_col = content_col.push(
-                container(text(desc).size(13).color(p.text_primary))
-                    .padding(12)
-                    .width(Length::Fill)
-                    .style(theme::subcard_style),
-            );
+            content_col = content_col.push(render_task_description(desc, p));
         } else {
             content_col = content_col.push(
                 text(preview_description(desc))

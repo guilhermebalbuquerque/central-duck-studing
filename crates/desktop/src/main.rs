@@ -26,8 +26,9 @@ use uuid::Uuid;
 
 use crate::api::{ApiClient, ApiError};
 use crate::ui::{
-    parse_f64_pt, parse_optional_date, parse_optional_due_at, theme, AssessmentKindOption,
-    EffortOption, ParentAssessmentOption, PresetOption, SubjectOption, TaskFilter, TaskKindOption,
+    format_datetime_br, parse_f64_pt, parse_optional_date, parse_optional_due_at, theme,
+    AssessmentKindOption, EffortOption, ParentAssessmentOption, PresetOption, SubjectOption,
+    TaskFilter, TaskKindOption,
 };
 
 fn main() -> iced::Result {
@@ -73,6 +74,8 @@ pub enum Tab {
 pub struct MoodleImportDraft {
     pub selected: bool,
     pub parsed: ParsedMoodleTask,
+    pub title_input: String,
+    pub due_input: String,
     pub subject_id: Option<Uuid>,
 }
 
@@ -248,6 +251,8 @@ pub enum Message {
     ParseMoodleImport,
     ClearMoodleImport,
     ToggleMoodleImportItem(usize, bool),
+    SetMoodleImportItemTitle(usize, String),
+    SetMoodleImportItemDue(usize, String),
     SetMoodleImportItemSubject(usize, SubjectOption),
     ConfirmMoodleImport,
     MoodleImportCompleted(Result<BulkImportTasksResponse, ApiError>),
@@ -1640,9 +1645,13 @@ impl App {
                     .map(|p| {
                         let is_new = matches!(p.duplicate_status, ImportDuplicateStatus::New);
                         let subject_id = p.matched_subject_id;
+                        let title_input = p.title.clone();
+                        let due_input = p.due_at.map(format_datetime_br).unwrap_or_default();
                         MoodleImportDraft {
                             selected: is_new,
                             parsed: p,
+                            title_input,
+                            due_input,
                             subject_id,
                         }
                     })
@@ -1662,6 +1671,18 @@ impl App {
                 }
                 Task::none()
             }
+            Message::SetMoodleImportItemTitle(idx, title) => {
+                if let Some(draft) = self.moodle_import_preview.get_mut(idx) {
+                    draft.title_input = title;
+                }
+                Task::none()
+            }
+            Message::SetMoodleImportItemDue(idx, due) => {
+                if let Some(draft) = self.moodle_import_preview.get_mut(idx) {
+                    draft.due_input = due;
+                }
+                Task::none()
+            }
             Message::SetMoodleImportItemSubject(idx, option) => {
                 if let Some(draft) = self.moodle_import_preview.get_mut(idx) {
                     draft.subject_id = option.id;
@@ -1675,22 +1696,35 @@ impl App {
                 self.error_message = None;
                 self.info_message = None;
 
-                let items: Vec<CreateTaskRequest> = self
-                    .moodle_import_preview
-                    .iter()
-                    .filter(|d| d.selected)
-                    .map(|d| CreateTaskRequest {
+                let mut items: Vec<CreateTaskRequest> = Vec::new();
+                for d in self.moodle_import_preview.iter().filter(|d| d.selected) {
+                    let title = d.title_input.trim().to_string();
+                    if title.is_empty() {
+                        self.error_message = Some(
+                            "Preencha o título de todas as tarefas selecionadas antes de importar."
+                                .to_string(),
+                        );
+                        return Task::none();
+                    }
+                    let due_at = match parse_optional_due_at(&d.due_input) {
+                        Ok(dt) => dt,
+                        Err(msg) => {
+                            self.error_message = Some(format!("Tarefa \"{title}\": {msg}"));
+                            return Task::none();
+                        }
+                    };
+                    items.push(CreateTaskRequest {
                         subject_id: d.subject_id,
                         assessment_id: None,
-                        title: d.parsed.title.clone(),
+                        title,
                         description: d.parsed.description.clone(),
                         kind: d.parsed.kind,
                         status: TaskStatus::Todo,
-                        due_at: d.parsed.due_at,
+                        due_at,
                         effort: d.parsed.effort,
                         manual_boost: 0,
-                    })
-                    .collect();
+                    });
+                }
 
                 if items.is_empty() {
                     self.error_message =
