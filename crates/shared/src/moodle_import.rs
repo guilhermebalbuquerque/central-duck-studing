@@ -1479,19 +1479,18 @@ Curso: Análise de Sistemas
     }
 
     #[test]
-    fn parses_real_sptech_assignment_page_without_due_date_and_cleans_footer() {
+    fn parses_assignment_page_without_due_date_and_cleans_footer() {
         let subjects = sample_subjects();
-        // Caso real copiado de https://moodle.sptech.school/mod/assign/view.php?id=36983
         let text = "\
 1CCOA - Cálculo Computacional e Estatística 2026/2
-Aula 31 - 08/12/2026
+Aula 12 - 08/12/2026
 Mini Desafio - Fluxo de Dados  (e-commerce)
 Mini Desafio - Fluxo de Dados  (e-commerce)
 
-Mini Desafio: As 4 Análises no E-commerce (Olist)
-Você acaba de entrar como analista de dados na Olist.
+Mini Desafio: As 4 Etapas de Análise de Dados
+Analise um conjunto público de pedidos respondendo às quatro etapas em sequência.
 O que entregar:
-Notebook ou projeto (Python, ou R) com o código organizado por etapa e comentado.
+Notebook ou projeto (Python ou R) com o código organizado por etapa e comentado.
 
 Editar envio
 Remover envio
@@ -1517,7 +1516,7 @@ Comentários (0)
         assert_eq!(parsed[0].kind, TaskKind::Delivery);
 
         let desc = parsed[0].description.as_deref().unwrap_or("");
-        assert!(desc.contains("As 4 Análises no E-commerce (Olist)"));
+        assert!(desc.contains("As 4 Etapas de Análise de Dados"));
         assert!(desc.contains("Notebook ou projeto"));
         assert!(!desc.contains("Status de envio"));
         assert!(!desc.contains("Última modificação"));
@@ -1527,10 +1526,10 @@ Comentários (0)
     fn rejects_url_only_paste_and_parses_table_due_date_in_two_lines() {
         let subjects = sample_subjects();
         assert!(is_only_url_paste(
-            "https://moodle.sptech.school/mod/assign/view.php?id=36983"
+            "https://moodle.exemplo.edu/mod/assign/view.php?id=12345"
         ));
         assert!(parse_moodle_text(
-            "https://moodle.sptech.school/mod/assign/view.php?id=36983",
+            "https://moodle.exemplo.edu/mod/assign/view.php?id=12345",
             brt_ref(2026, 12, 12),
             &subjects,
             &[],
@@ -1539,9 +1538,9 @@ Comentários (0)
 
         let text = "\
 1CCOA - Linguagem de Programação 2026/2
-Aula 32 - 12/12/2026
-Atividade 22 - Coleções
-Atividade 22 - Coleções
+Aula 14 - 12/12/2026
+Atividade Prática - Coleções
+Atividade Prática - Coleções
 Resolva os exercícios propostos no enunciado.
 Status de envio
 Data de entrega
@@ -1549,7 +1548,7 @@ sexta-feira, 18 dez. 2026, 23:59
 ";
         let parsed = parse_moodle_text(text, brt_ref(2026, 12, 12), &subjects, &[]);
         assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].title, "Atividade 22 - Coleções");
+        assert_eq!(parsed[0].title, "Atividade Prática - Coleções");
         assert_eq!(parsed[0].matched_subject_id, Some(subjects[0].id));
         assert_eq!(
             parsed[0].due_at,
@@ -1558,9 +1557,8 @@ sexta-feira, 18 dez. 2026, 23:59
     }
 
     #[test]
-    fn parses_ctrl_a_sptech_page_without_menu_noise_or_tabs() {
+    fn parses_ctrl_a_assignment_page_without_menu_noise_or_tabs() {
         let subjects = sample_subjects();
-        // Reproduz literalmente o Ctrl+A real do print do usuário no Moodle SPTech
         let text = "\
 SPTech
 Serviços Digitais
@@ -1568,27 +1566,27 @@ E-mail
 Portal TOTVS
 4
 1CCOA - Cálculo Computacional e Estatística 2026/2
-Aula 31 - 08/12/2026
+Aula 12 - 08/12/2026
 Mini Desafio - Fluxo de Dados  (e-commerce)
 Mini Desafio - Fluxo de Dados  (e-commerce)
 Condições de conclusão
-Mini Desafio: As 4 Análises no E-commerce (Olist)
-Você acaba de entrar como analista de dados na Olist.
+Mini Desafio: As 4 Etapas de Análise de Dados
+Execute uma análise ponta a ponta sobre dados de pedidos.
 1. Descritiva
 O que aconteceu?\t2. Diagnóstica
 Por que aconteceu?\t3. Preditiva
 O que vai acontecer?\t4. Prescritiva
 O que devemos fazer?
 A base de dados
-Use a Brazilian E-Commerce Public Dataset by Olist.
+Dataset público dividido em tabelas CSV.
 Arquivo\tO que tem\tChave para juntar
-olist_orders_dataset\tStatus do pedido e datas\torder_id, customer_id
-olist_order_items_dataset\tItens de cada pedido\torder_id, product_id, seller_id
-Atenção a duas armadilhas:
-Use customer_unique_id para contar clientes.
+orders_dataset\tStatus do pedido e datas\torder_id, customer_id
+order_items_dataset\tItens de cada pedido\torder_id, product_id, seller_id
+Atenção a dois cuidados:
+Use customer_unique_id para contar clientes únicos.
 Entregáveis finais e regras
 O que entregar:
-Notebook ou projeto (Python, ou R).
+Notebook ou projeto (Python ou R).
 Editar envio
 Remover envio
 Status de envio
@@ -1606,11 +1604,11 @@ Enviado para avaliação
         assert!(!desc.contains("Portal TOTVS"));
         assert!(!desc.contains("Condições de conclusão"));
         assert!(!desc.contains("Status de envio"));
-        assert!(desc.starts_with("Mini Desafio: As 4 Análises no E-commerce (Olist)"));
+        assert!(desc.starts_with("Mini Desafio: As 4 Etapas de Análise de Dados"));
         assert!(desc.lines().any(|l| l == "2. Diagnóstica"));
         assert!(desc.lines().any(|l| l == "3. Preditiva"));
         assert!(desc.lines().any(|l| l == "4. Prescritiva"));
         assert!(desc.contains("| Arquivo | O que tem | Chave para juntar |"));
-        assert!(desc.contains("| olist_orders_dataset | Status do pedido e datas | order_id, customer_id |"));
+        assert!(desc.contains("| orders_dataset | Status do pedido e datas | order_id, customer_id |"));
     }
 }

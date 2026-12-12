@@ -1,4 +1,5 @@
 pub mod login;
+pub mod sessions;
 pub mod subjects;
 pub mod tasks;
 pub mod theme;
@@ -241,6 +242,16 @@ impl TaskKindOption {
             TaskKindOption::Delivery => TaskKind::Delivery,
             TaskKindOption::Study => TaskKind::Study,
             TaskKindOption::Other => TaskKind::Other,
+        }
+    }
+
+    pub fn from_kind(kind: TaskKind) -> Self {
+        match kind {
+            TaskKind::Exam => TaskKindOption::Exam,
+            TaskKind::Project => TaskKindOption::Project,
+            TaskKind::Delivery => TaskKindOption::Delivery,
+            TaskKind::Study => TaskKindOption::Study,
+            TaskKind::Other => TaskKindOption::Other,
         }
     }
 }

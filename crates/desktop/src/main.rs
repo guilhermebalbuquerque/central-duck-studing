@@ -12,8 +12,8 @@ use iced::{Alignment, Element, Length, Size, Task, Theme};
 use shared::dto::{
     AuthResponse, BulkImportTasksRequest, BulkImportTasksResponse, CreateAssessmentRequest,
     CreateSemesterRequest, CreateSubjectRequest, CreateTaskRequest, LoginRequest, RegisterRequest,
-    SubjectAssessmentsResponse, SubjectDashboardItem, TodayDashboardResponse, UpdateTaskRequest,
-    UserInfo,
+    SessionInfo, SubjectAssessmentsResponse, SubjectDashboardItem, TodayDashboardResponse,
+    UpdateTaskRequest, UserInfo,
 };
 use shared::grades::SubjectGradeSummary;
 use shared::models::{
@@ -68,6 +68,7 @@ pub enum Tab {
     Today,
     Subjects,
     Tasks,
+    Sessions,
 }
 
 #[derive(Debug, Clone)]
@@ -110,10 +111,25 @@ pub struct App {
     pub(crate) opened_subject: Option<SubjectAssessmentsResponse>,
     pub(crate) subject_assessments_cache: HashMap<Uuid, SubjectAssessmentsResponse>,
     pub(crate) assessment_score_inputs: HashMap<Uuid, String>,
+    pub(crate) grade_sim_active: bool,
+    pub(crate) grade_sim_inputs: HashMap<Uuid, String>,
     pub(crate) tasks: Vec<StudyTask>,
     pub(crate) task_filter: TaskFilter,
     pub(crate) task_search_query: String,
     pub(crate) expanded_task_ids: HashSet<Uuid>,
+
+    // Sessions management
+    pub(crate) sessions: Vec<SessionInfo>,
+    pub(crate) sessions_loaded: bool,
+
+    // Inline task editing
+    pub(crate) editing_task_id: Option<Uuid>,
+    pub(crate) edit_task_title: String,
+    pub(crate) edit_task_description: text_editor::Content,
+    pub(crate) edit_task_kind: TaskKindOption,
+    pub(crate) edit_task_effort: EffortOption,
+    pub(crate) edit_task_due_date: String,
+    pub(crate) edit_task_subject_id: Option<Uuid>,
 
     // Collapsible forms
     pub(crate) show_new_semester_form: bool,
@@ -256,6 +272,28 @@ pub enum Message {
     SetMoodleImportItemSubject(usize, SubjectOption),
     ConfirmMoodleImport,
     MoodleImportCompleted(Result<BulkImportTasksResponse, ApiError>),
+
+    // Grade simulator
+    ToggleGradeSimulation,
+    GradeSimInputChanged(Uuid, String),
+    ResetGradeSimulation,
+
+    // Inline task editing
+    StartEditTask(Uuid),
+    CancelEditTask,
+    EditTaskTitleChanged(String),
+    EditTaskDescAction(text_editor::Action),
+    EditTaskKindChanged(TaskKindOption),
+    EditTaskEffortChanged(EffortOption),
+    EditTaskDueChanged(String),
+    EditTaskSubjectChanged(SubjectOption),
+    SaveEditTask,
+
+    // Sessions management
+    LoadSessions,
+    SessionsLoaded(Result<Vec<SessionInfo>, ApiError>),
+    RevokeSession(Uuid),
+    SessionRevoked(Uuid, Result<(), ApiError>),
 }
 
 impl App {
@@ -292,10 +330,23 @@ impl App {
             opened_subject: None,
             subject_assessments_cache: HashMap::new(),
             assessment_score_inputs: HashMap::new(),
+            grade_sim_active: false,
+            grade_sim_inputs: HashMap::new(),
             tasks: Vec::new(),
             task_filter: TaskFilter::All,
             task_search_query: String::new(),
             expanded_task_ids: HashSet::new(),
+
+            sessions: Vec::new(),
+            sessions_loaded: false,
+
+            editing_task_id: None,
+            edit_task_title: String::new(),
+            edit_task_description: text_editor::Content::new(),
+            edit_task_kind: TaskKindOption::Delivery,
+            edit_task_effort: EffortOption(3),
+            edit_task_due_date: String::new(),
+            edit_task_subject_id: None,
 
             show_new_semester_form: false,
             show_new_subject_form: false,
@@ -371,6 +422,7 @@ impl App {
                 Tab::Today => "Central Duck Studing - Hoje".to_string(),
                 Tab::Subjects => "Central Duck Studing - Disciplinas".to_string(),
                 Tab::Tasks => "Central Duck Studing - Tarefas".to_string(),
+                Tab::Sessions => "Central Duck Studing - Sessões".to_string(),
             },
         }
     }
@@ -407,9 +459,18 @@ impl App {
         self.opened_subject = None;
         self.subject_assessments_cache.clear();
         self.assessment_score_inputs.clear();
+        self.grade_sim_active = false;
+        self.grade_sim_inputs.clear();
         self.tasks.clear();
         self.task_search_query.clear();
         self.expanded_task_ids.clear();
+        self.sessions.clear();
+        self.sessions_loaded = false;
+        self.editing_task_id = None;
+        self.edit_task_title.clear();
+        self.edit_task_description = text_editor::Content::new();
+        self.edit_task_due_date.clear();
+        self.edit_task_subject_id = None;
         self.show_new_semester_form = false;
         self.show_new_subject_form = false;
         self.show_new_task_form = false;
@@ -432,6 +493,8 @@ impl App {
                     .insert(a.id, format_score_input(score));
             }
         }
+        self.grade_sim_active = false;
+        self.grade_sim_inputs.clear();
         self.new_assessment_parent_id = None;
         self.subject_assessments_cache
             .insert(detail.subject.id, detail.clone());
@@ -774,6 +837,20 @@ impl App {
                 self.info_message = None;
                 if tab != Tab::Subjects {
                     self.opened_subject = None;
+                    self.grade_sim_active = false;
+                    self.grade_sim_inputs.clear();
+                }
+                if tab != Tab::Tasks {
+                    self.editing_task_id = None;
+                }
+                if tab == Tab::Sessions && !self.sessions_loaded {
+                    if let Some(client) = self.api.clone() {
+                        self.begin_requests(1, "Carregando sessões...");
+                        return Task::perform(
+                            async move { client.list_sessions().await },
+                            Message::SessionsLoaded,
+                        );
+                    }
                 }
                 Task::none()
             }
@@ -1121,6 +1198,8 @@ impl App {
             }
             Message::CloseSubjectDetail => {
                 self.opened_subject = None;
+                self.grade_sim_active = false;
+                self.grade_sim_inputs.clear();
                 self.error_message = None;
                 Task::none()
             }
@@ -1523,13 +1602,21 @@ impl App {
                 self.finish_request();
                 match result {
                     Ok(updated) => {
+                        let was_editing = self.editing_task_id == Some(updated.id);
+                        if was_editing {
+                            self.editing_task_id = None;
+                        }
                         apply_task_update_locally(
                             &mut self.tasks,
                             &mut self.today_dashboard,
                             self.task_filter,
                             &updated,
                         );
-                        self.info_message = Some("Status da tarefa atualizado.".to_string());
+                        self.info_message = Some(if was_editing {
+                            "Tarefa atualizada.".to_string()
+                        } else {
+                            "Status da tarefa atualizado.".to_string()
+                        });
                         if let Some(client) = self.api.clone() {
                             self.begin_requests(1, "Atualizando painel...");
                             Task::perform(
@@ -1791,6 +1878,171 @@ impl App {
                     }
                 }
             }
+
+            // Grade simulator
+            Message::ToggleGradeSimulation => {
+                self.grade_sim_active = !self.grade_sim_active;
+                if self.grade_sim_active {
+                    self.grade_sim_inputs = self.assessment_score_inputs.clone();
+                } else {
+                    self.grade_sim_inputs.clear();
+                }
+                Task::none()
+            }
+            Message::GradeSimInputChanged(id, val) => {
+                self.grade_sim_inputs.insert(id, val);
+                Task::none()
+            }
+            Message::ResetGradeSimulation => {
+                self.grade_sim_inputs = self.assessment_score_inputs.clone();
+                Task::none()
+            }
+
+            // Inline task editing
+            Message::StartEditTask(id) => {
+                self.error_message = None;
+                self.info_message = None;
+                if let Some(task) = self.tasks.iter().find(|t| t.id == id).cloned() {
+                    self.editing_task_id = Some(id);
+                    self.edit_task_title = task.title;
+                    self.edit_task_description = text_editor::Content::with_text(
+                        task.description.as_deref().unwrap_or(""),
+                    );
+                    self.edit_task_kind = TaskKindOption::from_kind(task.kind);
+                    self.edit_task_effort = EffortOption(task.effort.clamp(1, 5));
+                    self.edit_task_due_date =
+                        task.due_at.map(format_datetime_br).unwrap_or_default();
+                    self.edit_task_subject_id = task.subject_id;
+                }
+                Task::none()
+            }
+            Message::CancelEditTask => {
+                self.editing_task_id = None;
+                self.error_message = None;
+                Task::none()
+            }
+            Message::EditTaskTitleChanged(v) => {
+                self.edit_task_title = v;
+                Task::none()
+            }
+            Message::EditTaskDescAction(action) => {
+                self.edit_task_description.perform(action);
+                Task::none()
+            }
+            Message::EditTaskKindChanged(k) => {
+                self.edit_task_kind = k;
+                Task::none()
+            }
+            Message::EditTaskEffortChanged(e) => {
+                self.edit_task_effort = e;
+                Task::none()
+            }
+            Message::EditTaskDueChanged(v) => {
+                self.edit_task_due_date = v;
+                Task::none()
+            }
+            Message::EditTaskSubjectChanged(opt) => {
+                self.edit_task_subject_id = opt.id;
+                Task::none()
+            }
+            Message::SaveEditTask => {
+                if self.busy {
+                    return Task::none();
+                }
+                let Some(id) = self.editing_task_id else {
+                    return Task::none();
+                };
+                self.error_message = None;
+                self.info_message = None;
+
+                let title = self.edit_task_title.trim().to_string();
+                if title.is_empty() {
+                    self.error_message =
+                        Some("O título da tarefa não pode ficar vazio.".to_string());
+                    return Task::none();
+                }
+
+                let due_at = match parse_optional_due_at(&self.edit_task_due_date) {
+                    Ok(dt) => dt,
+                    Err(msg) => {
+                        self.error_message = Some(msg);
+                        return Task::none();
+                    }
+                };
+
+                let raw_desc = self.edit_task_description.text();
+                let desc_opt = (!raw_desc.trim().is_empty()).then(|| raw_desc.trim().to_string());
+
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+
+                let payload = UpdateTaskRequest {
+                    subject_id: Some(self.edit_task_subject_id),
+                    assessment_id: None,
+                    title: Some(title),
+                    description: Some(desc_opt),
+                    kind: Some(self.edit_task_kind.to_kind()),
+                    status: None,
+                    due_at: Some(due_at),
+                    effort: Some(self.edit_task_effort.0),
+                    manual_boost: None,
+                };
+
+                self.begin_requests(1, "Salvando alterações da tarefa...");
+                Task::perform(
+                    async move { client.update_task(id, &payload).await },
+                    Message::TaskUpdated,
+                )
+            }
+
+            // Sessions management
+            Message::LoadSessions => {
+                self.error_message = None;
+                self.info_message = None;
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.begin_requests(1, "Carregando sessões...");
+                Task::perform(
+                    async move { client.list_sessions().await },
+                    Message::SessionsLoaded,
+                )
+            }
+            Message::SessionsLoaded(result) => {
+                self.finish_request();
+                match result {
+                    Ok(list) => {
+                        self.sessions = list;
+                        self.sessions_loaded = true;
+                    }
+                    Err(err) => self.handle_api_error(err),
+                }
+                Task::none()
+            }
+            Message::RevokeSession(id) => {
+                self.error_message = None;
+                self.info_message = None;
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.begin_requests(1, "Revogando sessão...");
+                Task::perform(
+                    async move { (id, client.revoke_session(id).await) },
+                    |(id, res)| Message::SessionRevoked(id, res),
+                )
+            }
+            Message::SessionRevoked(id, result) => {
+                self.finish_request();
+                match result {
+                    Ok(()) => {
+                        self.sessions.retain(|s| s.id != id);
+                        self.info_message = Some("Sessão revogada com sucesso.".to_string());
+                    }
+                    Err(err) => self.handle_api_error(err),
+                }
+                Task::none()
+            }
         }
     }
 
@@ -1865,6 +2117,14 @@ impl App {
             p,
         );
 
+        let nav_sessions = nav_item(
+            "Sessões",
+            self.sessions_loaded.then_some(self.sessions.len()),
+            self.active_tab == Tab::Sessions,
+            Tab::Sessions,
+            p,
+        );
+
         let theme_btn_label = if self.theme_is_light {
             "Modo Escuro"
         } else {
@@ -1931,6 +2191,7 @@ impl App {
                 nav_today,
                 nav_subjects,
                 nav_tasks,
+                nav_sessions,
                 Space::with_height(Length::Fill),
                 container(
                     column![
@@ -2008,6 +2269,7 @@ impl App {
             Tab::Today => ui::today::view(self),
             Tab::Subjects => ui::subjects::view(self),
             Tab::Tasks => ui::tasks::view(self),
+            Tab::Sessions => ui::sessions::view(self),
         };
 
         right_col = right_col.push(tab_content);

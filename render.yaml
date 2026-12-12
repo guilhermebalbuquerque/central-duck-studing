@@ -14,5 +14,7 @@ services:
         value: 0.0.0.0
       - key: SESSION_TTL_DAYS
         value: "30"
+      - key: ALLOW_REGISTRATION
+        value: "true"
       - key: RUST_LOG
         value: info,server=info

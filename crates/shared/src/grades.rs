@@ -161,6 +161,25 @@ pub fn calculate_subject_grades(
     }
 }
 
+/// Calcula a média necessária (0..=10) nas avaliações restantes para alcançar uma meta `target_grade`.
+/// Retorna `Some(0.0)` se a meta já está garantida, `Some(media)` se alcançável (`<= 10.0`),
+/// ou `None` se não há peso restante ou a meta excede o máximo possível.
+pub fn needed_average_for_target(summary: &SubjectGradeSummary, target_grade: f64) -> Option<f64> {
+    if summary.remaining_weight <= EPSILON {
+        return None;
+    }
+    let gap = target_grade - summary.earned_points;
+    if gap <= EPSILON {
+        return Some(0.0);
+    }
+    let needed = gap / summary.remaining_weight;
+    if needed > 10.0 + EPSILON {
+        None
+    } else {
+        Some(needed.clamp(0.0, 10.0))
+    }
+}
+
 fn traverse_node(
     node: &Assessment,
     effective_weight: f64,
@@ -549,5 +568,43 @@ mod tests {
         // 0.4 * 8.0 + 0.6 * 5.0 = 3.2 + 3.0 = 6.2
         assert_close(flat_summary.earned_points, 6.2);
         assert_eq!(flat_summary.status, GradeStatus::Passed);
+    }
+
+    #[test]
+    fn needed_average_for_target_calculates_excellence_goals() {
+        let subject_id = Uuid::new_v4();
+        let a1 = Assessment {
+            id: Uuid::new_v4(),
+            subject_id,
+            parent_id: None,
+            name: "Prova 1".to_string(),
+            kind: AssessmentKind::Exam,
+            weight: 0.4,
+            max_score: 10.0,
+            score: Some(8.0),
+            due_date: None,
+            notes: None,
+            sort_order: 1,
+        };
+        let a2 = Assessment {
+            id: Uuid::new_v4(),
+            subject_id,
+            parent_id: None,
+            name: "Projeto".to_string(),
+            kind: AssessmentKind::Project,
+            weight: 0.6,
+            max_score: 10.0,
+            score: None,
+            due_date: None,
+            notes: None,
+            sort_order: 2,
+        };
+
+        // Acumulado = 3.2, peso restante = 0.6 (máximo possível = 9.2)
+        let summary = calculate_subject_grades(&[a1, a2], 6.0);
+        assert_close(needed_average_for_target(&summary, 3.0).unwrap(), 0.0);
+        assert_close(needed_average_for_target(&summary, 7.5).unwrap(), 4.3 / 0.6);
+        assert_close(needed_average_for_target(&summary, 8.5).unwrap(), 5.3 / 0.6);
+        assert!(needed_average_for_target(&summary, 9.5).is_none());
     }
 }

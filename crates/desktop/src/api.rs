@@ -6,8 +6,8 @@ use serde::de::DeserializeOwned;
 use shared::dto::{
     AuthResponse, BulkImportTasksRequest, BulkImportTasksResponse, CreateAssessmentRequest,
     CreateSemesterRequest, CreateSubjectRequest, CreateTaskRequest, ErrorResponse, LoginRequest,
-    RegisterRequest, SubjectAssessmentsResponse, SubjectDashboardItem, TodayDashboardResponse,
-    UpdateAssessmentScoreRequest, UpdateTaskRequest, UserInfo,
+    RegisterRequest, SessionInfo, SubjectAssessmentsResponse, SubjectDashboardItem,
+    TodayDashboardResponse, UpdateAssessmentScoreRequest, UpdateTaskRequest, UserInfo,
 };
 use shared::grades::SubjectGradeSummary;
 use shared::models::{Assessment, Semester, Task, TaskStatus};
@@ -189,6 +189,19 @@ impl ApiClient {
     pub async fn me(&self) -> Result<UserInfo, ApiError> {
         let req = self.apply_auth(self.http.get(self.endpoint("/api/v1/auth/me")))?;
         self.send_json(req).await
+    }
+
+    pub async fn list_sessions(&self) -> Result<Vec<SessionInfo>, ApiError> {
+        let req = self.apply_auth(self.http.get(self.endpoint("/api/v1/auth/sessions")))?;
+        self.send_json(req).await
+    }
+
+    pub async fn revoke_session(&self, id: Uuid) -> Result<(), ApiError> {
+        let req = self.apply_auth(
+            self.http
+                .delete(self.endpoint(&format!("/api/v1/auth/sessions/{id}"))),
+        )?;
+        self.send_empty(req).await
     }
 
     pub async fn get_today(&self) -> Result<TodayDashboardResponse, ApiError> {

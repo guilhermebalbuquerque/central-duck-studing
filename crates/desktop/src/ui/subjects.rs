@@ -6,14 +6,16 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length};
 use shared::dto::SubjectAssessmentsResponse;
-use shared::grades::GradeStatus;
+use shared::grades::{
+    calculate_subject_grades, needed_average_for_target, GradeStatus, SubjectGradeSummary,
+};
 use shared::models::Assessment;
 use uuid::Uuid;
 
 use crate::ui::theme::{Farol, Palette};
 use crate::ui::{
-    assessment_kind_label, farol_indicator, format_date_br, grade_farol, parse_hex_color, theme,
-    AssessmentKindOption, ParentAssessmentOption, PresetOption,
+    assessment_kind_label, farol_indicator, format_date_br, grade_farol, parse_f64_pt,
+    parse_hex_color, theme, AssessmentKindOption, ParentAssessmentOption, PresetOption,
 };
 use crate::{App, Message};
 
@@ -337,13 +339,48 @@ fn view_overview(app: &App, p: Palette) -> Element<'_, Message> {
         .into()
 }
 
+fn compute_simulated_summary(
+    assessments: &[Assessment],
+    sim_inputs: &HashMap<Uuid, String>,
+    passing_grade: f64,
+) -> SubjectGradeSummary {
+    let simulated: Vec<Assessment> = assessments
+        .iter()
+        .map(|a| {
+            let mut copy = a.clone();
+            if let Some(raw) = sim_inputs.get(&a.id) {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    copy.score = None;
+                } else if let Ok(v) = parse_f64_pt(trimmed) {
+                    if v >= 0.0 {
+                        copy.score = Some(v.min(copy.max_score));
+                    }
+                }
+            }
+            copy
+        })
+        .collect();
+    calculate_subject_grades(&simulated, passing_grade)
+}
+
 fn view_subject_detail<'a>(
     app: &'a App,
     detail: &'a SubjectAssessmentsResponse,
     p: Palette,
 ) -> Element<'a, Message> {
     let subject = &detail.subject;
-    let summary = &detail.grade_summary;
+    let sim_active = app.grade_sim_active;
+    let simulated_summary = if sim_active {
+        Some(compute_simulated_summary(
+            &detail.assessments,
+            &app.grade_sim_inputs,
+            subject.passing_grade,
+        ))
+    } else {
+        None
+    };
+    let summary = simulated_summary.as_ref().unwrap_or(&detail.grade_summary);
     let (farol, farol_label) = grade_farol(summary.status);
     let farol_accent = theme::farol_color(farol, p);
 
@@ -351,6 +388,22 @@ fn view_subject_detail<'a>(
         Some(code) => format!("{} ({})", subject.name, code),
         None => subject.name.clone(),
     };
+
+    let sim_toggle_btn = button(
+        text(if sim_active {
+            "Sair da simulação"
+        } else {
+            "Simular notas"
+        })
+        .size(12),
+    )
+    .padding([7, 13])
+    .style(if sim_active {
+        theme::primary_button
+    } else {
+        theme::secondary_button
+    })
+    .on_press(Message::ToggleGradeSimulation);
 
     let header = row![
         button(text("< Voltar").size(13))
@@ -371,6 +424,7 @@ fn view_subject_detail<'a>(
         ]
         .spacing(2)
         .width(Length::Fill),
+        sim_toggle_btn,
         farol_indicator(farol, farol_label, p),
     ]
     .spacing(12)
@@ -436,26 +490,99 @@ fn view_subject_detail<'a>(
     ]
     .spacing(10);
 
-    let pass_card = container(
-        column![
-            text("Quanto falta para passar")
-                .size(15)
-                .font(theme::font_semibold())
-                .color(farol_accent),
-            text(headline).size(14).color(p.text_primary),
-            progress_bar(
-                0.0..=100.0,
-                (summary.completed_weight * 100.0).clamp(0.0, 100.0) as f32
-            )
-            .height(6)
-            .style(theme::progress_bar_style(farol)),
-            metrics_row,
+    let pass_title = if sim_active {
+        "Simulação - Quanto falta para passar"
+    } else {
+        "Quanto falta para passar"
+    };
+
+    let mut pass_col = column![
+        text(pass_title)
+            .size(15)
+            .font(theme::font_semibold())
+            .color(farol_accent),
+        text(headline).size(14).color(p.text_primary),
+        progress_bar(
+            0.0..=100.0,
+            (summary.completed_weight * 100.0).clamp(0.0, 100.0) as f32
+        )
+        .height(6)
+        .style(theme::progress_bar_style(farol)),
+        metrics_row,
+    ]
+    .spacing(10);
+
+    if !sim_active && !matches!(summary.status, GradeStatus::NoAssessments) {
+        pass_col = pass_col.push(
+            text("Lembrando: quanto melhor a sua nota, melhor - não se acomode com a média mínima.")
+                .size(12)
+                .color(p.text_muted),
+        );
+    }
+
+    let pass_card = container(pass_col)
+        .padding(16)
+        .width(Length::Fill)
+        .style(theme::banner_style(farol));
+
+    let sim_card_opt: Option<Element<'_, Message>> = if sim_active {
+        let mut sim_col = column![
+            row![
+                column![
+                    text("Modo Simulação (suas notas reais não são alteradas)")
+                        .size(14)
+                        .font(theme::font_semibold())
+                        .color(p.text_primary),
+                    text("Lembrando: quanto melhor a sua nota, melhor - não se acomode apenas com a média mínima!")
+                        .size(13)
+                        .font(theme::font_semibold())
+                        .color(p.farol_yellow),
+                ]
+                .spacing(3)
+                .width(Length::Fill),
+                button(text("Restaurar notas reais").size(12))
+                    .padding([7, 12])
+                    .style(theme::secondary_button)
+                    .on_press(Message::ResetGradeSimulation),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
         ]
-        .spacing(10),
-    )
-    .padding(16)
-    .width(Length::Fill)
-    .style(theme::banner_style(farol));
+        .spacing(10);
+
+        if summary.remaining_weight > 1e-6 {
+            let mut goals_row = Row::new().spacing(10);
+            for target in [7.5_f64, 8.5_f64, 9.5_f64] {
+                let goal_val = match needed_average_for_target(summary, target) {
+                    Some(v) if v <= 0.0 => "Já garantida".to_string(),
+                    Some(v) => format!("Precisa {v:.2}"),
+                    None => "Inalcançável".to_string(),
+                };
+                goals_row = goals_row.push(metric_box(
+                    if target == 7.5 {
+                        "Para fechar com 7.5"
+                    } else if target == 8.5 {
+                        "Para fechar com 8.5"
+                    } else {
+                        "Para fechar com 9.5"
+                    },
+                    goal_val,
+                    p,
+                ));
+            }
+            sim_col = sim_col.push(goals_row);
+        }
+
+        Some(
+            container(sim_col)
+                .padding(14)
+                .width(Length::Fill)
+                .style(theme::banner_style(Farol::Yellow))
+                .into(),
+        )
+    } else {
+        None
+    };
 
     let by_id: HashMap<Uuid, &Assessment> =
         detail.assessments.iter().map(|a| (a.id, a)).collect();
@@ -490,36 +617,41 @@ fn view_subject_detail<'a>(
                     .unwrap_or_else(|| "Sem notas ainda".to_string());
                 let completion_pct = node.completion_ratio * 100.0;
 
-                container(
-                    row![
-                        column![
-                            text(&node.name)
-                                .size(14)
-                                .font(theme::font_semibold())
-                                .color(p.text_primary),
-                            text(format!(
-                                "{kind_str}  |  Peso local: {:.1}  |  Peso efetivo: {eff_pct:.1}%  |  Concluído: {completion_pct:.0}%  |  {partial_str}",
-                                node.weight
-                            ))
-                            .size(12)
-                            .color(p.text_muted),
-                        ]
-                        .spacing(3)
-                        .width(Length::Fill),
+                let mut group_row = row![
+                    column![
+                        text(node.name.clone())
+                            .size(14)
+                            .font(theme::font_semibold())
+                            .color(p.text_primary),
+                        text(format!(
+                            "{kind_str}  |  Peso local: {:.1}  |  Peso efetivo: {eff_pct:.1}%  |  Concluído: {completion_pct:.0}%  |  {partial_str}",
+                            node.weight
+                        ))
+                        .size(12)
+                        .color(p.text_muted),
+                    ]
+                    .spacing(3)
+                    .width(Length::Fill),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center);
+
+                if !sim_active {
+                    group_row = group_row.push(
                         button(text("Excluir").size(12))
                             .padding([6, 10])
                             .style(theme::danger_button)
                             .on_press_maybe(
                                 (!app.busy).then_some(Message::DeleteAssessment(node.assessment_id))
                             ),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                )
-                .padding(12)
-                .width(Length::Fill)
-                .style(theme::subcard_style)
-                .into()
+                    );
+                }
+
+                container(group_row)
+                    .padding(12)
+                    .width(Length::Fill)
+                    .style(theme::subcard_style)
+                    .into()
             } else {
                 let max_score = raw_assessment.map(|a| a.max_score).unwrap_or(10.0);
                 let due_part = raw_assessment
@@ -528,15 +660,9 @@ fn view_subject_detail<'a>(
                     .unwrap_or_default();
                 let notes_opt = raw_assessment.and_then(|a| a.notes.as_deref());
 
-                let score_input_val = app
-                    .assessment_score_inputs
-                    .get(&node.assessment_id)
-                    .map(String::as_str)
-                    .unwrap_or("");
-
                 let aid = node.assessment_id;
                 let mut left_col = column![
-                    text(&node.name)
+                    text(node.name.clone())
                         .size(14)
                         .font(theme::font_semibold())
                         .color(p.text_primary),
@@ -554,28 +680,69 @@ fn view_subject_detail<'a>(
                     left_col = left_col.push(text(note).size(11).color(p.text_muted));
                 }
 
-                let score_controls = row![
-                    text_input("Nota", score_input_val)
-                        .on_input(move |v| Message::AssessmentScoreInputChanged(aid, v))
-                        .on_submit(Message::SaveAssessmentScore(aid))
-                        .style(theme::input_style)
-                        .padding(7)
-                        .width(Length::Fixed(84.0)),
-                    button(text("Salvar").size(12))
-                        .padding([7, 11])
-                        .style(theme::success_button)
-                        .on_press_maybe((!app.busy).then_some(Message::SaveAssessmentScore(aid))),
-                    button(text("Limpar").size(12))
-                        .padding([7, 10])
-                        .style(theme::secondary_button)
-                        .on_press_maybe((!app.busy).then_some(Message::ClearAssessmentScore(aid))),
-                    button(text("Excluir").size(12))
-                        .padding([7, 10])
-                        .style(theme::danger_button)
-                        .on_press_maybe((!app.busy).then_some(Message::DeleteAssessment(aid))),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center);
+                let score_controls: Element<'_, Message> = if sim_active {
+                    let sim_val = app
+                        .grade_sim_inputs
+                        .get(&aid)
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    let real_val = app
+                        .assessment_score_inputs
+                        .get(&aid)
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    let changed = sim_val.trim() != real_val.trim();
+
+                    let mut sim_row = row![
+                        text_input("Simular", sim_val)
+                            .on_input(move |v| Message::GradeSimInputChanged(aid, v))
+                            .style(theme::input_style)
+                            .padding(7)
+                            .width(Length::Fixed(92.0)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+
+                    if changed {
+                        sim_row = sim_row.push(
+                            text("Simulada")
+                                .size(11)
+                                .font(theme::font_semibold())
+                                .color(p.farol_yellow),
+                        );
+                    }
+                    sim_row.into()
+                } else {
+                    let score_input_val = app
+                        .assessment_score_inputs
+                        .get(&aid)
+                        .map(String::as_str)
+                        .unwrap_or("");
+
+                    row![
+                        text_input("Nota", score_input_val)
+                            .on_input(move |v| Message::AssessmentScoreInputChanged(aid, v))
+                            .on_submit(Message::SaveAssessmentScore(aid))
+                            .style(theme::input_style)
+                            .padding(7)
+                            .width(Length::Fixed(84.0)),
+                        button(text("Salvar").size(12))
+                            .padding([7, 11])
+                            .style(theme::success_button)
+                            .on_press_maybe((!app.busy).then_some(Message::SaveAssessmentScore(aid))),
+                        button(text("Limpar").size(12))
+                            .padding([7, 10])
+                            .style(theme::secondary_button)
+                            .on_press_maybe((!app.busy).then_some(Message::ClearAssessmentScore(aid))),
+                        button(text("Excluir").size(12))
+                            .padding([7, 10])
+                            .style(theme::danger_button)
+                            .on_press_maybe((!app.busy).then_some(Message::DeleteAssessment(aid))),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .into()
+                };
 
                 container(
                     row![left_col, score_controls]
@@ -686,20 +853,29 @@ fn view_subject_detail<'a>(
     .width(Length::Fill)
     .style(theme::card_style);
 
-    let body = column![
-        header,
-        horizontal_rule(1),
-        pass_card,
-        text("Avaliações")
-            .size(16)
-            .font(theme::font_semibold())
-            .color(p.text_primary),
-        tree_col,
-        new_assessment_form,
-    ]
-    .spacing(14)
-    .max_width(1040.0)
-    .width(Length::Fill);
+    let mut body = column![header, horizontal_rule(1)]
+        .spacing(14)
+        .max_width(1040.0)
+        .width(Length::Fill);
+
+    if let Some(sim_card) = sim_card_opt {
+        body = body.push(sim_card);
+    }
+    body = body.push(pass_card);
+    body = body.push(
+        text(if sim_active {
+            "Avaliações (digite notas hipotéticas abaixo)"
+        } else {
+            "Avaliações"
+        })
+        .size(16)
+        .font(theme::font_semibold())
+        .color(p.text_primary),
+    );
+    body = body.push(tree_col);
+    if !sim_active {
+        body = body.push(new_assessment_form);
+    }
 
     let wrapper = container(body)
         .padding(28)

@@ -87,17 +87,18 @@ A interface foi desenhada com estética **minimalista neutra** para leitura ráp
   5. **Destaque manual** (`manual_boost`) para priorização pontual
 - Cada item explica por que está no topo da fila, exibindo prazos convertidos para o **fuso horário local**.
 
-### 2. Calculadora Hierárquica de Notas e Pesos
+### 2. Calculadora Hierárquica de Notas, Simulador ("E se?") & Metas de Excelência
 - Modela regras acadêmicas em árvore (`assessments.parent_id`), calculando média atual, projeção máxima, status de aprovação e **nota necessária nas avaliações restantes** (nota mínima padrão `6.0`, configurável por disciplina).
+- **Simulador de Notas ("E se?"):** teste notas hipotéticas em tempo real (sem alterar dados salvos), visualize quanto precisa para alcançar metas acima do mínimo (**`7.5`**, **`8.5`** e **`9.5`**) e acompanhe o lembrete contínuo para nunca se acomodar apenas com a nota mínima.
 - Inclui presets prontos e suporte a regras futuras:
   - **`TechnicalWithProject`**: `Continuadas (40%)` → `AC1 (25%)`, `AC2 (35%)`, `AC3 (40%)` (cada uma com `Entregas 30%`, `Integrada 30%`, `Prática 40%`) + `Projeto Individual + Grupo (60%)`.
   - **`TechnicalContinuadasOnly`**: `AC1 (25%)`, `AC2 (35%)`, `AC3 (40%)` com as mesmas subavaliações ponderadas.
   - **`Custom`**: estrutura totalmente flexível para novas grades curriculares.
 
 ### 3. Gestão Acadêmica, Importador do Moodle & Sessões Multi-Dispositivo
-- CRUD completo de **semestres**, **disciplinas** (com código, cor e nota mínima), **avaliações** e **tarefas**, com busca rápida e formulários recolhíveis.
-- **Importador "Colar do Moodle":** cole o texto da *Linha do tempo*, *Próximos eventos* ou de uma página de tarefa do Moodle para extrair automaticamente títulos, prazos em horário local, tipos e disciplinas, com prévia revisável e deduplicação transacional (`POST /api/v1/tasks/import`).
-- Login com sessões revogáveis individualmente por dispositivo e tratamento amigável de *cold start* da API no plano gratuito do Render.
+- CRUD completo de **semestres**, **disciplinas** (com código, cor e nota mínima), **avaliações** e **tarefas** (incluindo criação, edição inline, busca rápida e renderização rica de instruções com seções, listas e tabelas alinhadas).
+- **Importador "Colar do Moodle":** cole o texto da *Linha do tempo*, *Próximos eventos* ou de uma página de tarefa do Moodle para extrair automaticamente títulos, prazos em horário local, tipos e disciplinas, com prévia editável e deduplicação transacional (`POST /api/v1/tasks/import`).
+- **Gestão de Sessões & Dispositivos:** aba dedicada no desktop para visualizar todos os dispositivos conectados e revogar sessões individualmente em 1 clique, além de tratamento amigável de *cold start* da API no plano gratuito do Render.
 
 ---
 
@@ -181,6 +182,7 @@ cp .env.example .env
 | `SERVER_HOST` | `server` | `0.0.0.0` | Endereço de bind do servidor HTTP. |
 | `PORT` / `SERVER_PORT` | `server` | `8080` | Porta HTTP (`PORT`, injetada pelo Render, tem prioridade). |
 | `SESSION_TTL_DAYS` | `server` | `30` | Validade das sessões por dispositivo em dias (`1` a `365`). |
+| `ALLOW_REGISTRATION` | `server` | `true` | Habilita/bloqueia novos cadastros (`false` recomendado em produção pessoal após criar sua conta). |
 | `RUST_LOG` | `server` | `info,server=debug` | Filtro de logs (`tracing-subscriber`). |
 | `API_BASE_URL` | `desktop` | `http://127.0.0.1:8080` | URL base da API (em produção: `https://<seu-servico>.onrender.com`). |
 
@@ -223,9 +225,11 @@ Para deploy completo no **Neon + Render** e troubleshooting no Windows/Linux, co
 | **Transporte** | HTTPS entre cliente e Render; TLS obrigatório (`sslmode=require`) entre Render e Neon (`native-tls` no Windows, `rustls` no Linux/Docker). |
 | **Senhas** | Hash **Argon2id** com validação mínima de 10 caracteres. |
 | **Sessões** | Tokens opacos aleatórios de **256 bits** (`OsRng`) armazenados apenas como hash **SHA-256** no banco e guardados no cofre nativo do SO (`keyring`). |
-| **Autorização** | Extrator `AuthUser` obrigatório em todas as rotas privadas com filtragem estrita por `user_id` em cada query SQL. |
+| **Autorização** | Extrator `AuthUser` obrigatório em todas as rotas privadas com filtragem estrita por `user_id` em cada query SQL e trava opcional `ALLOW_REGISTRATION=false` para instâncias pessoais. |
 | **Proteção HTTP** | Rate limit em login/registro (`10 req / 15 min`), limite de corpo (`256 KB`), mensagens genéricas (sem vazar SQL/stack trace) e headers `nosniff`, `DENY`, `no-referrer` e `no-store`. |
 | **Container** | Execução em runtime `debian:bookworm-slim` com usuário sem privilégios (`appuser`). |
+
+Consulte também nossa política de divulgação responsável em [`SECURITY.md`](SECURITY.md).
 
 ---
 
@@ -233,8 +237,8 @@ Para deploy completo no **Neon + Render** e troubleshooting no Windows/Linux, co
 
 O workspace possui testes automatizados em todos os 3 crates, executados automaticamente a cada push/PR via [GitHub Actions](.github/workflows/ci.yml):
 
-- **`crates/shared` (16 testes):** matemática exata dos presets SPTech, proteção contra ciclos na árvore de avaliações, casos extremos de aprovação/reprovação, ranking explicável de prioridades e parser do importador "Colar do Moodle" (datas PT-BR, páginas `Ctrl+A` com ou sem prazo, formatação estruturada sem `TAB`, casamento de disciplinas e deduplicação).
-- **`crates/server` (6 testes):** Argon2id, determinismo de tokens/hashes SHA-256, validação de credenciais e `DATABASE_URL`, rate limiter isolado por chave e precedência de `PORT`.
+- **`crates/shared` (17 testes):** matemática exata dos presets SPTech, metas de excelência (`needed_average_for_target`), proteção contra ciclos na árvore de avaliações, casos extremos de aprovação/reprovação, ranking explicável de prioridades e parser do importador "Colar do Moodle" (datas PT-BR, páginas `Ctrl+A` com ou sem prazo, formatação estruturada sem `TAB`, casamento de disciplinas e deduplicação).
+- **`crates/server` (7 testes):** Argon2id, determinismo de tokens/hashes SHA-256, validação de credenciais e `DATABASE_URL`, flag `ALLOW_REGISTRATION`, rate limiter isolado por chave e precedência de `PORT`.
 - **`crates/desktop` (10 testes):** decodificação do ícone embutido, estados do farol semáforo, parsing seguro de cores/decimais/prazos BR+ISO, renderização estruturada de instruções (seções, listas e tabelas), atualizações locais otimistas de notas/tarefas e **teste de regressão de glifos Unicode** para garantir renderização limpa sem caixas quebradas (`□`).
 
 ---

@@ -49,6 +49,7 @@ async fn main() {
         db: pool,
         auth_limiter: AuthRateLimiter::new(10, Duration::from_secs(15 * 60)),
         session_ttl_days: config.session_ttl_days,
+        allow_registration: config.allow_registration,
     };
 
     let app = routes::build_router(state);

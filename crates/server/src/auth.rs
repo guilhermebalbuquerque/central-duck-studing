@@ -110,6 +110,12 @@ pub async fn register(
     headers: HeaderMap,
     Json(payload): Json<RegisterRequest>,
 ) -> Result<(StatusCode, Json<AuthResponse>), AppError> {
+    if !state.allow_registration {
+        return Err(AppError::Forbidden(
+            "O cadastro de novas contas está desabilitado nesta instância.".to_string(),
+        ));
+    }
+
     let key = rate_limit_key(&headers, &payload.email);
     state.auth_limiter.check_and_record(&key)?;
 

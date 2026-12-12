@@ -6,6 +6,7 @@ pub struct Config {
     pub server_host: String,
     pub server_port: u16,
     pub session_ttl_days: i64,
+    pub allow_registration: bool,
 }
 
 impl Config {
@@ -26,11 +27,14 @@ impl Config {
             .unwrap_or(30)
             .clamp(1, 365);
 
+        let allow_registration = parse_bool_env(env::var("ALLOW_REGISTRATION").ok(), true);
+
         Ok(Self {
             database_url,
             server_host,
             server_port,
             session_ttl_days,
+            allow_registration,
         })
     }
 
@@ -73,9 +77,30 @@ fn sanitize_database_url(raw: &str) -> Result<String, String> {
     Ok(unquoted.to_string())
 }
 
+fn parse_bool_env(raw: Option<String>, default: bool) -> bool {
+    match raw.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
+        Some(v) if matches!(v.as_str(), "false" | "0" | "no" | "off") => false,
+        Some(v) if matches!(v.as_str(), "true" | "1" | "yes" | "on") => true,
+        _ => default,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_allow_registration_defaults_true_and_accepts_false_flags() {
+        assert!(parse_bool_env(None, true));
+        assert!(parse_bool_env(Some("".to_string()), true));
+        assert!(parse_bool_env(Some("true".to_string()), false));
+        assert!(parse_bool_env(Some("1".to_string()), false));
+        assert!(!parse_bool_env(Some("false".to_string()), true));
+        assert!(!parse_bool_env(Some("FALSE".to_string()), true));
+        assert!(!parse_bool_env(Some("0".to_string()), true));
+        assert!(!parse_bool_env(Some("no".to_string()), true));
+        assert!(!parse_bool_env(Some("off".to_string()), true));
+    }
 
     #[test]
     fn port_takes_precedence_over_server_port() {

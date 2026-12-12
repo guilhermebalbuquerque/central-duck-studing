@@ -7,4 +7,5 @@ pub struct AppState {
     pub db: PgPool,
     pub auth_limiter: AuthRateLimiter,
     pub session_ttl_days: i64,
+    pub allow_registration: bool,
 }

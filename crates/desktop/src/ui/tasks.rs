@@ -335,7 +335,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     column![
                         text("Disciplina (opcional)").size(12).color(p.text_muted),
                         pick_list(
-                            subject_options,
+                            subject_options.clone(),
                             selected_subject,
                             Message::NewTaskSubjectChanged,
                         )
@@ -463,8 +463,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     .color(p.text_primary),
             );
 
+            let is_editing = app.editing_task_id == Some(task.id);
             let mut actions = Row::new().spacing(8).align_y(Alignment::Center);
-            if task.description.is_some() {
+            if task.description.is_some() && !is_editing {
                 let label = if expanded { "Ocultar" } else { "Instruções" };
                 actions = actions.push(
                     button(text(label).size(12))
@@ -474,6 +475,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 );
             }
             actions = actions.push(farol_indicator(farol, farol_label, p));
+            actions = actions.push(
+                button(text(if is_editing { "Fechar" } else { "Editar" }).size(12))
+                    .padding([6, 10])
+                    .style(theme::secondary_button)
+                    .on_press(if is_editing {
+                        Message::CancelEditTask
+                    } else {
+                        Message::StartEditTask(task.id)
+                    }),
+            );
             actions = actions.push(
                 button(text(next_label).size(12))
                     .padding([6, 12])
@@ -504,7 +515,107 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .align_y(Alignment::Center);
 
             let mut card_col = column![top_row].spacing(8);
-            if let Some(desc) = &task.description {
+            if is_editing {
+                let edit_selected_subject = subject_options
+                    .iter()
+                    .find(|opt| opt.id == app.edit_task_subject_id)
+                    .cloned()
+                    .or_else(|| subject_options.first().cloned());
+
+                let edit_form = container(
+                    column![
+                        text("Editar tarefa")
+                            .size(13)
+                            .font(theme::font_semibold())
+                            .color(p.text_primary),
+                        text_input("Título da tarefa", &app.edit_task_title)
+                            .on_input(Message::EditTaskTitleChanged)
+                            .on_submit(Message::SaveEditTask)
+                            .style(theme::input_style)
+                            .padding(8),
+                        text_editor(&app.edit_task_description)
+                            .placeholder("Descrição / instruções (opcional)")
+                            .on_action(Message::EditTaskDescAction)
+                            .style(theme::text_editor_style)
+                            .padding(8)
+                            .height(Length::Fixed(110.0)),
+                        row![
+                            column![
+                                text("Tipo").size(11).color(p.text_muted),
+                                pick_list(
+                                    &TaskKindOption::ALL[..],
+                                    Some(app.edit_task_kind),
+                                    Message::EditTaskKindChanged,
+                                )
+                                .style(theme::pick_list_style)
+                                .menu_style(theme::pick_list_menu_style)
+                                .padding(7)
+                                .width(Length::Fill),
+                            ]
+                            .spacing(3)
+                            .width(Length::Fill),
+                            column![
+                                text("Esforço").size(11).color(p.text_muted),
+                                pick_list(
+                                    &EffortOption::ALL[..],
+                                    Some(app.edit_task_effort),
+                                    Message::EditTaskEffortChanged,
+                                )
+                                .style(theme::pick_list_style)
+                                .menu_style(theme::pick_list_menu_style)
+                                .padding(7)
+                                .width(Length::Fill),
+                            ]
+                            .spacing(3)
+                            .width(Length::Fill),
+                            column![
+                                text("Prazo (DD/MM/AAAA HH:MM)").size(11).color(p.text_muted),
+                                text_input("Opcional", &app.edit_task_due_date)
+                                    .on_input(Message::EditTaskDueChanged)
+                                    .style(theme::input_style)
+                                    .padding(7)
+                                    .width(Length::Fill),
+                            ]
+                            .spacing(3)
+                            .width(Length::FillPortion(2)),
+                            column![
+                                text("Disciplina").size(11).color(p.text_muted),
+                                pick_list(
+                                    subject_options.clone(),
+                                    edit_selected_subject,
+                                    Message::EditTaskSubjectChanged,
+                                )
+                                .style(theme::pick_list_style)
+                                .menu_style(theme::pick_list_menu_style)
+                                .padding(7)
+                                .width(Length::Fill),
+                            ]
+                            .spacing(3)
+                            .width(Length::FillPortion(2)),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::End),
+                        row![
+                            horizontal_space(),
+                            button(text("Cancelar").size(12))
+                                .padding([7, 12])
+                                .style(theme::secondary_button)
+                                .on_press(Message::CancelEditTask),
+                            button(text("Salvar alterações").size(12))
+                                .padding([7, 14])
+                                .style(theme::success_button)
+                                .on_press_maybe((!app.busy).then_some(Message::SaveEditTask)),
+                        ]
+                        .spacing(8),
+                    ]
+                    .spacing(8),
+                )
+                .padding(12)
+                .width(Length::Fill)
+                .style(theme::subcard_style);
+
+                card_col = card_col.push(edit_form);
+            } else if let Some(desc) = &task.description {
                 if expanded {
                     card_col = card_col.push(render_task_description(desc, p));
                 } else {

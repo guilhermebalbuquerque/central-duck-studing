@@ -244,40 +244,34 @@ async fn main() {
         }
     }
 
-    // 3. Inserir/atualizar as 2 tarefas do Moodle (sem duplicar por título)
-    // 10/12/2026 23:59 BRT (-03:00) -> 2026-12-11 02:59:00 UTC
+    // 3. Inserir/atualizar tarefas demonstrativas (sem duplicar por título)
     let tasks = [
         (
-            "Entrega imagens",
+            "Lista de Estatística Descritiva",
             calc_subject_id,
             "delivery",
             "done",
             2_i16,
             utc_datetime(2026, 12, 11, 2, 59),
-            "Aberto: quinta-feira, 3 dez. 2026, 00:00\n\
-             Vencimento: quinta-feira, 10 dez. 2026, 23:59\n\n\
-             Coloque no nome da imagem os títulos do prompt:\n\
-             - Gere uma imagem de uma nova vila do Club Penguin -> Club_Penguin\n\
-             - Gere uma imagem de uma nova vila do Habbo Hotel -> Habbo_Hotel\n\
-             - Não gere um elefante rosa de saia -> Elefante\n\
-             - Gere uma imagem do final do filme Vingadores Doomsday -> Vingadores\n\
-             - Crie uma imagem de uma casa de Lego -> Casa_Lego\n\
-             - Gere uma imagem do Geraldo, dono do Amigo Pet -> Amigo_Pet",
+            "Vencimento: quinta-feira, 10 dez. 2026, 23:59\n\n\
+             Roteiro sugerido:\n\
+             - Calcular média, mediana e desvio padrão do conjunto de dados\n\
+             - Gerar gráficos de distribuição e identificar outliers\n\
+             - Entregar o notebook comentado em formato .zip",
         ),
         (
-            "Atividade 21 - Desafio Yu-Gi-Oh!",
+            "Projeto Prático - Estruturas e Coleções",
             lp_subject_id,
             "delivery",
             "todo",
             4_i16,
-            utc_datetime(2026, 12, 11, 2, 59),
-            "Vencimento: quinta-feira, 10 dez. 2026, 23:59\n\
-             Arquivo: exercicio-desafio-yugioh-main.zip (4 dez. 2026, 11:17 AM)\n\n\
+            utc_datetime(2026, 12, 18, 2, 59),
+            "Vencimento: quinta-feira, 17 dez. 2026, 23:59\n\n\
              Como entregar:\n\
-             1. Faça o download do .zip\n\
-             2. Extraia o conteúdo\n\
-             3. Leia o README.md, o enunciado estará lá\n\
-             4. Zipe a resolução do arquivo e entregue apenas o projeto zipado",
+             1. Faça o download do projeto base\n\
+             2. Implemente os requisitos descritos no enunciado\n\
+             3. Valide todos os testes automatizados\n\
+             4. Envie o pacote compactado (.zip) no portal",
         ),
     ];
 

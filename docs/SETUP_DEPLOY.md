@@ -103,6 +103,7 @@ Caso prefira criar o serviço manualmente no Render:
   - `DATABASE_URL`: `<sua connection string do Neon com ?sslmode=require>`
   - `SERVER_HOST`: `0.0.0.0`
   - `SESSION_TTL_DAYS`: `30`
+  - `ALLOW_REGISTRATION`: `false` *(deixe `true` até criar sua conta pessoal e depois altere para `false` para bloquear cadastros públicos)*
   - `RUST_LOG`: `info,server=info`
 
 > **Nota sobre a porta (`PORT`):** o Render injeta automaticamente a variável `PORT` no container em tempo de execução (normalmente `10000`) e roteia o tráfego HTTPS público para essa porta. O servidor respeita `PORT` com prioridade sobre `SERVER_PORT` (`8080` local).
