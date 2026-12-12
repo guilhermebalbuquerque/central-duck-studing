@@ -4,10 +4,10 @@ use std::time::Duration;
 use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::de::DeserializeOwned;
 use shared::dto::{
-    AuthResponse, CreateAssessmentRequest, CreateSemesterRequest, CreateSubjectRequest,
-    CreateTaskRequest, ErrorResponse, LoginRequest, RegisterRequest, SubjectAssessmentsResponse,
-    SubjectDashboardItem, TodayDashboardResponse, UpdateAssessmentScoreRequest, UpdateTaskRequest,
-    UserInfo,
+    AuthResponse, BulkImportTasksRequest, BulkImportTasksResponse, CreateAssessmentRequest,
+    CreateSemesterRequest, CreateSubjectRequest, CreateTaskRequest, ErrorResponse, LoginRequest,
+    RegisterRequest, SubjectAssessmentsResponse, SubjectDashboardItem, TodayDashboardResponse,
+    UpdateAssessmentScoreRequest, UpdateTaskRequest, UserInfo,
 };
 use shared::grades::SubjectGradeSummary;
 use shared::models::{Assessment, Semester, Task, TaskStatus};
@@ -316,6 +316,18 @@ impl ApiClient {
         let req = self.apply_auth(
             self.http
                 .post(self.endpoint("/api/v1/tasks"))
+                .json(payload),
+        )?;
+        self.send_json(req).await
+    }
+
+    pub async fn bulk_import_tasks(
+        &self,
+        payload: &BulkImportTasksRequest,
+    ) -> Result<BulkImportTasksResponse, ApiError> {
+        let req = self.apply_auth(
+            self.http
+                .post(self.endpoint("/api/v1/tasks/import"))
                 .json(payload),
         )?;
         self.send_json(req).await

@@ -1,0 +1,1131 @@
+use std::collections::HashSet;
+
+use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, NaiveTime, TimeZone, Utc};
+use uuid::Uuid;
+
+use crate::models::{Subject, Task, TaskKind};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportDuplicateStatus {
+    New,
+    Duplicate { existing_task_id: Uuid },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedMoodleTask {
+    pub title: String,
+    pub description: Option<String>,
+    pub kind: TaskKind,
+    pub due_at: Option<DateTime<Utc>>,
+    pub effort: u8,
+    pub raw_course: Option<String>,
+    pub matched_subject_id: Option<Uuid>,
+    pub duplicate_status: ImportDuplicateStatus,
+}
+
+/// Normaliza texto em português para comparações tolerantes a acentos, caixa e pontuação.
+pub fn normalize_for_match(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_space = true;
+
+    for ch in input.chars().flat_map(char::to_lowercase) {
+        let mapped = match ch {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        };
+
+        if mapped == ' ' {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(mapped);
+            prev_space = false;
+        }
+    }
+
+    out.trim().to_string()
+}
+
+/// Faz o parsing de texto copiado do Moodle (Linha do tempo, Próximos eventos ou página de atividade),
+/// associando automaticamente disciplinas e marcando tarefas já cadastradas.
+pub fn parse_moodle_text(
+    raw_text: &str,
+    reference_local: DateTime<FixedOffset>,
+    subjects: &[Subject],
+    existing_tasks: &[Task],
+) -> Vec<ParsedMoodleTask> {
+    let lines: Vec<String> = raw_text
+        .lines()
+        .map(|l| l.trim().to_string())
+        .collect();
+
+    if lines.iter().all(|l| l.is_empty()) {
+        return Vec::new();
+    }
+
+    let raw_items = if looks_like_single_activity_page(&lines) {
+        parse_single_activity_page(&lines, reference_local)
+    } else {
+        parse_timeline_or_upcoming(&lines, reference_local)
+    };
+
+    let mut seen_in_batch: HashSet<String> = HashSet::new();
+    let mut results = Vec::new();
+
+    for item in raw_items {
+        let title = clean_moodle_title(&item.title);
+        if title.is_empty() || is_ui_noise_line(&title) {
+            continue;
+        }
+
+        let title_norm = normalize_for_match(&title);
+        if title_norm.is_empty() {
+            continue;
+        }
+
+        let matched_subject_id = item
+            .raw_course
+            .as_deref()
+            .and_then(|c| match_subject(c, subjects))
+            .or_else(|| match_subject(&title, subjects));
+
+        let batch_key = format!(
+            "{title_norm}|{}",
+            matched_subject_id
+                .map(|id| id.to_string())
+                .unwrap_or_default()
+        );
+        if !seen_in_batch.insert(batch_key) {
+            continue;
+        }
+
+        let kind = infer_task_kind(&title, item.raw_kind_hint.as_deref());
+        let effort = default_effort_for_kind(kind);
+        let duplicate_status = detect_duplicate(&title_norm, matched_subject_id, existing_tasks);
+
+        results.push(ParsedMoodleTask {
+            title,
+            description: item
+                .description
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            kind,
+            due_at: item.due_at,
+            effort,
+            raw_course: item.raw_course,
+            matched_subject_id,
+            duplicate_status,
+        });
+    }
+
+    results
+}
+
+#[derive(Debug)]
+struct RawParsedItem {
+    title: String,
+    description: Option<String>,
+    due_at: Option<DateTime<Utc>>,
+    raw_course: Option<String>,
+    raw_kind_hint: Option<String>,
+}
+
+fn looks_like_single_activity_page(lines: &[String]) -> bool {
+    let due_markers = lines
+        .iter()
+        .filter(|l| {
+            let norm = normalize_for_match(l);
+            norm.starts_with("vencimento ")
+                || norm.starts_with("data de entrega ")
+                || norm.starts_with("fecha ")
+        })
+        .count();
+    due_markers == 1
+}
+
+fn parse_single_activity_page(
+    lines: &[String],
+    reference_local: DateTime<FixedOffset>,
+) -> Vec<RawParsedItem> {
+    let mut title = String::new();
+    let mut due_at = None;
+    let mut raw_course = None;
+    let mut desc_lines: Vec<String> = Vec::new();
+    let mut passed_due_or_open = false;
+
+    for line in lines {
+        if line.is_empty() {
+            if passed_due_or_open && !desc_lines.is_empty() {
+                desc_lines.push(String::new());
+            }
+            continue;
+        }
+
+        if is_ui_noise_line(line) {
+            continue;
+        }
+
+        let norm = normalize_for_match(line);
+        if let Some(rest) = strip_label_prefix(line, &["vencimento:", "data de entrega:", "fecha:"])
+        {
+            if let Some(dt) = parse_datetime_inline(rest, reference_local) {
+                due_at = Some(dt);
+            }
+            passed_due_or_open = true;
+            desc_lines.push(line.clone());
+            continue;
+        }
+
+        if let Some(rest) = strip_label_prefix(line, &["aberto:", "abertura:"]) {
+            let _ = rest;
+            passed_due_or_open = true;
+            desc_lines.push(line.clone());
+            continue;
+        }
+
+        if let Some(rest) = strip_label_prefix(line, &["curso:", "disciplina:"]) {
+            if !rest.is_empty() {
+                raw_course = Some(rest.to_string());
+            }
+            continue;
+        }
+
+        if title.is_empty() && !passed_due_or_open && !norm.starts_with("arquivo ") {
+            title = line.clone();
+            continue;
+        }
+
+        desc_lines.push(line.clone());
+    }
+
+    if title.is_empty() {
+        return Vec::new();
+    }
+
+    let description = if desc_lines.is_empty() {
+        None
+    } else {
+        Some(desc_lines.join("\n").trim().to_string())
+    };
+
+    vec![RawParsedItem {
+        title,
+        description,
+        due_at,
+        raw_course,
+        raw_kind_hint: None,
+    }]
+}
+
+fn parse_timeline_or_upcoming(
+    lines: &[String],
+    reference_local: DateTime<FixedOffset>,
+) -> Vec<RawParsedItem> {
+    let mut items: Vec<RawParsedItem> = Vec::new();
+    let mut current_day: Option<NaiveDate> = None;
+    let mut i = 0;
+
+    while i < lines.len() {
+        let line = &lines[i];
+        if line.is_empty() || is_ui_noise_line(line) {
+            i += 1;
+            continue;
+        }
+
+        // Caso 1: Cabeçalho de dia na Linha do tempo (sem horário na mesma linha)
+        if parse_datetime_inline(line, reference_local).is_none() {
+            if let Some(day) = parse_date_only(line, reference_local) {
+                current_day = Some(day);
+                i += 1;
+                continue;
+            }
+        }
+
+        // Caso 2: Linha de horário isolado (Linha do tempo: "23:59" -> título -> curso/subtítulo)
+        if let Some(time) = parse_time_only(line) {
+            let day = current_day.unwrap_or_else(|| reference_local.date_naive());
+            let due_at = local_to_utc(day, time, reference_local.offset());
+            i += 1;
+
+            // Pula linhas vazias ou ruído até o título
+            while i < lines.len() && (lines[i].is_empty() || is_ui_noise_line(&lines[i])) {
+                i += 1;
+            }
+            if i >= lines.len() {
+                break;
+            }
+
+            let title = lines[i].clone();
+            i += 1;
+
+            let mut raw_course = None;
+            let mut raw_kind_hint = None;
+            let mut desc_parts: Vec<String> = Vec::new();
+
+            // Coleta metadados imediatamente seguintes (curso, tipo, descrição) até próximo dia/hora/evento
+            while i < lines.len() {
+                let next = &lines[i];
+                if next.is_empty() {
+                    i += 1;
+                    // Linha em branco pode separar eventos; se o próximo item parecer novo evento, para.
+                    if looks_like_next_event_start(lines, i, reference_local) {
+                        break;
+                    }
+                    continue;
+                }
+                if is_ui_noise_line(next) {
+                    i += 1;
+                    break;
+                }
+                if parse_time_only(next).is_some()
+                    || parse_date_only(next, reference_local).is_some()
+                    || parse_datetime_inline(next, reference_local).is_some()
+                {
+                    break;
+                }
+
+                if let Some((hint, course)) = split_moodle_subtitle(next) {
+                    if raw_kind_hint.is_none() {
+                        raw_kind_hint = hint;
+                    }
+                    if raw_course.is_none() {
+                        raw_course = course;
+                    }
+                    i += 1;
+                    continue;
+                }
+
+                if let Some(course) = strip_label_prefix(next, &["curso:", "disciplina:"]) {
+                    raw_course = Some(course.to_string());
+                    i += 1;
+                    continue;
+                }
+
+                if let Some(kind_hint) = strip_label_prefix(next, &["tipo de evento:"]) {
+                    raw_kind_hint = Some(kind_hint.to_string());
+                    i += 1;
+                    continue;
+                }
+
+                if let Some(desc) = strip_label_prefix(next, &["descrição:", "descricao:"]) {
+                    if !desc.is_empty() {
+                        desc_parts.push(desc.to_string());
+                    }
+                    i += 1;
+                    continue;
+                }
+
+                // Se ainda não temos curso e a próxima linha parece ser o nome do curso, captura como curso
+                if raw_course.is_none() {
+                    raw_course = Some(next.clone());
+                    i += 1;
+                    break;
+                }
+
+                break;
+            }
+
+            items.push(RawParsedItem {
+                title,
+                description: if desc_parts.is_empty() {
+                    None
+                } else {
+                    Some(desc_parts.join("\n"))
+                },
+                due_at: Some(due_at),
+                raw_course,
+                raw_kind_hint,
+            });
+            continue;
+        }
+
+        // Caso 3: Próximos eventos (Título na linha atual e data+hora na próxima linha não-vazia)
+        if let Some(next_idx) = next_non_empty_index(lines, i + 1) {
+            if let Some(due_at) = parse_datetime_inline(&lines[next_idx], reference_local) {
+                let title = line.clone();
+                i = next_idx + 1;
+
+                let mut raw_course = None;
+                let mut raw_kind_hint = None;
+                let mut desc_parts: Vec<String> = Vec::new();
+
+                while i < lines.len() {
+                    let cur = &lines[i];
+                    if cur.is_empty() {
+                        i += 1;
+                        if looks_like_next_event_start(lines, i, reference_local) {
+                            break;
+                        }
+                        continue;
+                    }
+                    if is_ui_noise_line(cur) {
+                        i += 1;
+                        continue;
+                    }
+                    if parse_time_only(cur).is_some()
+                        || parse_date_only(cur, reference_local).is_some()
+                        || parse_datetime_inline(cur, reference_local).is_some()
+                    {
+                        break;
+                    }
+                    // Se esta linha for o título do próximo evento (próxima linha tem data+hora), para
+                    if let Some(after) = next_non_empty_index(lines, i + 1) {
+                        if parse_datetime_inline(&lines[after], reference_local).is_some() {
+                            break;
+                        }
+                    }
+
+                    if let Some(course) = strip_label_prefix(cur, &["curso:", "disciplina:"]) {
+                        if !course.is_empty() {
+                            raw_course = Some(course.to_string());
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if let Some(kind_hint) = strip_label_prefix(cur, &["tipo de evento:"]) {
+                        if !kind_hint.is_empty() {
+                            raw_kind_hint = Some(kind_hint.to_string());
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if let Some(desc) = strip_label_prefix(cur, &["descrição:", "descricao:"]) {
+                        if !desc.is_empty() {
+                            desc_parts.push(desc.to_string());
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if let Some((hint, course)) = split_moodle_subtitle(cur) {
+                        if raw_kind_hint.is_none() {
+                            raw_kind_hint = hint;
+                        }
+                        if raw_course.is_none() {
+                            raw_course = course;
+                        }
+                        i += 1;
+                        continue;
+                    }
+
+                    if raw_course.is_none() && desc_parts.is_empty() && cur.len() <= 90 {
+                        raw_course = Some(cur.clone());
+                    } else {
+                        desc_parts.push(cur.clone());
+                    }
+                    i += 1;
+                }
+
+                items.push(RawParsedItem {
+                    title,
+                    description: if desc_parts.is_empty() {
+                        None
+                    } else {
+                        Some(desc_parts.join("\n"))
+                    },
+                    due_at: Some(due_at),
+                    raw_course,
+                    raw_kind_hint,
+                });
+                continue;
+            }
+        }
+
+        // Caso 4: Linha com data+hora seguida pelo título (ex: "10 dez. 2026, 23:59" -> título)
+        if let Some(due_at) = parse_datetime_inline(line, reference_local) {
+            if let Some(next_idx) = next_non_empty_index(lines, i + 1) {
+                let candidate = &lines[next_idx];
+                if !is_ui_noise_line(candidate)
+                    && parse_datetime_inline(candidate, reference_local).is_none()
+                    && parse_date_only(candidate, reference_local).is_none()
+                {
+                    let title = candidate.clone();
+                    i = next_idx + 1;
+
+                    let mut raw_course = None;
+                    let mut raw_kind_hint = None;
+                    if let Some(sub_idx) = next_non_empty_index(lines, i) {
+                        let sub = &lines[sub_idx];
+                        if !is_ui_noise_line(sub)
+                            && parse_datetime_inline(sub, reference_local).is_none()
+                            && parse_date_only(sub, reference_local).is_none()
+                            && parse_time_only(sub).is_none()
+                        {
+                            if let Some((hint, course)) = split_moodle_subtitle(sub) {
+                                raw_kind_hint = hint;
+                                raw_course = course;
+                                i = sub_idx + 1;
+                            } else if let Some(course) =
+                                strip_label_prefix(sub, &["curso:", "disciplina:"])
+                            {
+                                raw_course = Some(course.to_string());
+                                i = sub_idx + 1;
+                            } else if sub.len() <= 80 {
+                                raw_course = Some(sub.clone());
+                                i = sub_idx + 1;
+                            }
+                        }
+                    }
+
+                    items.push(RawParsedItem {
+                        title,
+                        description: None,
+                        due_at: Some(due_at),
+                        raw_course,
+                        raw_kind_hint,
+                    });
+                    continue;
+                }
+            }
+        }
+
+        i += 1;
+    }
+
+    items
+}
+
+fn next_non_empty_index(lines: &[String], start: usize) -> Option<usize> {
+    (start..lines.len()).find(|&idx| !lines[idx].is_empty())
+}
+
+fn looks_like_next_event_start(
+    lines: &[String],
+    start: usize,
+    reference_local: DateTime<FixedOffset>,
+) -> bool {
+    let Some(idx) = next_non_empty_index(lines, start) else {
+        return true;
+    };
+    let line = &lines[idx];
+    if parse_time_only(line).is_some()
+        || parse_date_only(line, reference_local).is_some()
+        || parse_datetime_inline(line, reference_local).is_some()
+    {
+        return true;
+    }
+    if let Some(after) = next_non_empty_index(lines, idx + 1) {
+        if parse_datetime_inline(&lines[after], reference_local).is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+fn strip_label_prefix<'a>(line: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+    let lower = line.to_lowercase();
+    for prefix in prefixes {
+        if lower.starts_with(prefix) {
+            return Some(line[prefix.len()..].trim());
+        }
+    }
+    None
+}
+
+fn split_moodle_subtitle(line: &str) -> Option<(Option<String>, Option<String>)> {
+    for sep in [" · ", " • ", " | "] {
+        if let Some((left, right)) = line.split_once(sep) {
+            let l = left.trim();
+            let r = right.trim();
+            if !l.is_empty() && !r.is_empty() {
+                return Some((Some(l.to_string()), Some(r.to_string())));
+            }
+        }
+    }
+    None
+}
+
+fn clean_moodle_title(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    for suffix in [
+        " está marcada para esta data",
+        " esta marcada para esta data",
+        " está vencendo",
+        " esta vencendo",
+        " é devido",
+        " e devido",
+        " fecha",
+        " is due",
+    ] {
+        let lower = s.to_lowercase();
+        if lower.ends_with(suffix) {
+            let new_len = s.len().saturating_sub(suffix.len());
+            s.truncate(new_len);
+            s = s.trim().to_string();
+        }
+    }
+    s
+}
+
+fn is_ui_noise_line(line: &str) -> bool {
+    let norm = normalize_for_match(line);
+    if norm.is_empty() {
+        return true;
+    }
+    matches!(
+        norm.as_str(),
+        "adicionar envio"
+            | "editar envio"
+            | "visualizar atividade"
+            | "ir para a atividade"
+            | "responder questionario"
+            | "tentar responder o questionario agora"
+            | "mostrar mais atividades"
+            | "mostrar mais"
+            | "linha do tempo"
+            | "proximos eventos"
+            | "calendario"
+            | "ordenar por datas"
+            | "ordenar por cursos"
+            | "todos"
+            | "atrasado"
+            | "atrasados"
+            | "proximos 7 dias"
+            | "proximos 30 dias"
+            | "proximos 3 meses"
+            | "proximos 6 meses"
+            | "pagina inicial"
+            | "painel"
+            | "meus cursos"
+            | "buscar por nome ou tipo de atividade"
+            | "ir para o calendario"
+            | "nova atividade"
+            | "exportar calendario"
+            | "importar calendario"
+    )
+}
+
+fn parse_time_only(line: &str) -> Option<NaiveTime> {
+    let trimmed = line.trim();
+    if trimmed.len() > 11 {
+        return None;
+    }
+    extract_time_token(trimmed).and_then(|(t, consumed_all)| consumed_all.then_some(t))
+}
+
+fn extract_time_token(s: &str) -> Option<(NaiveTime, bool)> {
+    let trimmed = s.trim();
+    let lower = trimmed.to_lowercase();
+    let (core, is_pm, is_am) = if let Some(c) = lower.strip_suffix(" pm") {
+        (c.trim(), true, false)
+    } else if let Some(c) = lower.strip_suffix(" am") {
+        (c.trim(), false, true)
+    } else if let Some(c) = lower.strip_suffix("pm") {
+        (c.trim(), true, false)
+    } else if let Some(c) = lower.strip_suffix("am") {
+        (c.trim(), false, true)
+    } else {
+        (lower.as_str(), false, false)
+    };
+
+    let (h_str, m_str) = core.split_once(':')?;
+    if !(1..=2).contains(&h_str.len()) || m_str.len() != 2 {
+        return None;
+    }
+    let mut hour: u32 = h_str.parse().ok()?;
+    let minute: u32 = m_str.parse().ok()?;
+    if minute > 59 {
+        return None;
+    }
+
+    if is_pm {
+        if hour == 0 || hour > 12 {
+            return None;
+        }
+        if hour < 12 {
+            hour += 12;
+        }
+    } else if is_am {
+        if hour == 0 || hour > 12 {
+            return None;
+        }
+        if hour == 12 {
+            hour = 0;
+        }
+    } else if hour > 23 {
+        return None;
+    }
+
+    let time = NaiveTime::from_hms_opt(hour, minute, 0)?;
+    Some((time, true))
+}
+
+fn parse_date_only(line: &str, reference_local: DateTime<FixedOffset>) -> Option<NaiveDate> {
+    let norm = normalize_for_match(line);
+    if norm == "hoje" || norm == "today" {
+        return Some(reference_local.date_naive());
+    }
+    if norm == "amanha" || norm == "tomorrow" {
+        return Some(reference_local.date_naive() + Duration::days(1));
+    }
+    if norm == "ontem" || norm == "yesterday" {
+        return Some(reference_local.date_naive() - Duration::days(1));
+    }
+
+    // Formato numérico: DD/MM/YYYY ou YYYY-MM-DD
+    if let Some(d) = parse_numeric_date(line.trim()) {
+        return Some(d);
+    }
+
+    // Formato extenso PT-BR: "quinta-feira, 10 dezembro 2026" ou "10 de dez. de 2026" ou "10 dezembro"
+    parse_pt_words_date(&norm, reference_local.date_naive())
+}
+
+fn parse_datetime_inline(
+    line: &str,
+    reference_local: DateTime<FixedOffset>,
+) -> Option<DateTime<Utc>> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Encontra o último token com ':' que seja um horário válido (ex: "23:59" ou "11:17 AM")
+    let (date_part, time) = split_trailing_time(trimmed)?;
+    let date_clean = date_part
+        .trim()
+        .trim_end_matches(|c: char| matches!(c, ',' | '-' | '|' | ' '))
+        .trim_end_matches(" as")
+        .trim_end_matches(" às")
+        .trim();
+
+    if date_clean.is_empty() {
+        return None;
+    }
+
+    let day = parse_date_only(date_clean, reference_local)?;
+    Some(local_to_utc(day, time, reference_local.offset()))
+}
+
+fn split_trailing_time(s: &str) -> Option<(&str, NaiveTime)> {
+    // Tenta separar os últimos 2 tokens (para "11:17 PM") ou último token ("23:59")
+    let trimmed = s.trim();
+    if let Some((before, last)) = trimmed.rsplit_once(|c: char| c.is_whitespace() || c == ',') {
+        let lower_last = last.to_lowercase();
+        if lower_last == "am" || lower_last == "pm" {
+            if let Some((before2, hhmm)) =
+                before.trim_end().rsplit_once(|c: char| c.is_whitespace() || c == ',')
+            {
+                let combined = format!("{hhmm} {last}");
+                if let Some((time, _)) = extract_time_token(&combined) {
+                    return Some((before2, time));
+                }
+            }
+        }
+        if let Some((time, _)) = extract_time_token(last) {
+            return Some((before, time));
+        }
+    }
+    None
+}
+
+fn parse_numeric_date(s: &str) -> Option<NaiveDate> {
+    if let Ok(d) = NaiveDate::parse_from_str(s, "%d/%m/%Y") {
+        return Some(d);
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+        return Some(d);
+    }
+    None
+}
+
+fn parse_pt_words_date(norm: &str, reference_date: NaiveDate) -> Option<NaiveDate> {
+    let tokens: Vec<&str> = norm
+        .split_whitespace()
+        .filter(|t| {
+            !matches!(
+                *t,
+                "de" | "segunda"
+                    | "terca"
+                    | "quarta"
+                    | "quinta"
+                    | "sexta"
+                    | "sabado"
+                    | "domingo"
+                    | "feira"
+                    | "monday"
+                    | "tuesday"
+                    | "wednesday"
+                    | "thursday"
+                    | "friday"
+                    | "saturday"
+                    | "sunday"
+            )
+        })
+        .collect();
+
+    if tokens.len() < 2 || tokens.len() > 3 {
+        return None;
+    }
+
+    let day: u32 = tokens[0].parse().ok()?;
+    let month: u32 = parse_month_name(tokens[1])?;
+    let year: i32 = if tokens.len() == 3 {
+        tokens[2].parse().ok()?
+    } else {
+        infer_year(reference_date, month, day)
+    };
+
+    NaiveDate::from_ymd_opt(year, month, day)
+}
+
+fn infer_year(reference_date: NaiveDate, month: u32, day: u32) -> i32 {
+    let cur_year = reference_date.year();
+    let candidate = NaiveDate::from_ymd_opt(cur_year, month, day);
+    if let Some(c) = candidate {
+        let diff_days = (c - reference_date).num_days();
+        if diff_days < -180 {
+            return cur_year + 1;
+        }
+        if diff_days > 180 {
+            return cur_year - 1;
+        }
+    }
+    cur_year
+}
+
+fn parse_month_name(token: &str) -> Option<u32> {
+    match token {
+        "jan" | "janeiro" | "january" => Some(1),
+        "fev" | "fevereiro" | "feb" | "february" => Some(2),
+        "mar" | "marco" | "march" => Some(3),
+        "abr" | "abril" | "apr" | "april" => Some(4),
+        "mai" | "maio" | "may" => Some(5),
+        "jun" | "junho" | "june" => Some(6),
+        "jul" | "julho" | "july" => Some(7),
+        "ago" | "agosto" | "aug" | "august" => Some(8),
+        "set" | "setembro" | "sep" | "sept" | "september" => Some(9),
+        "out" | "outubro" | "oct" | "october" => Some(10),
+        "nov" | "novembro" | "november" => Some(11),
+        "dez" | "dezembro" | "dec" | "december" => Some(12),
+        _ => None,
+    }
+}
+
+fn local_to_utc(day: NaiveDate, time: NaiveTime, offset: &FixedOffset) -> DateTime<Utc> {
+    let naive = day.and_time(time);
+    offset
+        .from_local_datetime(&naive)
+        .single()
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|| Utc.from_utc_datetime(&naive))
+}
+
+/// Faz o casamento aproximado do nome de curso vindo do Moodle com a lista de disciplinas do usuário.
+pub fn match_subject(raw_course: &str, subjects: &[Subject]) -> Option<Uuid> {
+    let course_norm = normalize_for_match(raw_course);
+    if course_norm.len() < 3 {
+        return None;
+    }
+
+    // 1. Match exato normalizado
+    for subject in subjects {
+        if normalize_for_match(&subject.name) == course_norm {
+            return Some(subject.id);
+        }
+    }
+
+    // 2. Contenção direta (ex: "1CCOA - Linguagem de Programação" contém "Linguagem de Programação")
+    for subject in subjects {
+        let subj_norm = normalize_for_match(&subject.name);
+        if subj_norm.len() >= 5 && (course_norm.contains(&subj_norm) || subj_norm.contains(&course_norm)) {
+            return Some(subject.id);
+        }
+    }
+
+    // 3. Sobreposição de tokens relevantes (ignora stopwords e códigos de turma comuns)
+    let course_tokens: HashSet<&str> = course_norm
+        .split_whitespace()
+        .filter(|t| is_significant_subject_token(t))
+        .collect();
+    if course_tokens.is_empty() {
+        return None;
+    }
+
+    let mut best: Option<(Uuid, usize)> = None;
+    for subject in subjects {
+        let subj_norm = normalize_for_match(&subject.name);
+        let subj_tokens: Vec<&str> = subj_norm
+            .split_whitespace()
+            .filter(|t| is_significant_subject_token(t))
+            .collect();
+        let overlap = subj_tokens
+            .iter()
+            .filter(|t| course_tokens.contains(*t))
+            .count();
+
+        let qualifies = overlap >= 2
+            || (overlap == 1 && subj_tokens.iter().any(|t| t.len() >= 7 && course_tokens.contains(t)));
+        if qualifies && best.is_none_or(|(_, best_score)| overlap > best_score) {
+            best = Some((subject.id, overlap));
+        }
+    }
+
+    best.map(|(id, _)| id)
+}
+
+fn is_significant_subject_token(token: &str) -> bool {
+    if token.len() < 3 {
+        return false;
+    }
+    if token.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    !matches!(
+        token,
+        "das" | "dos" | "para" | "com" | "sem" | "por" | "curso" | "turma" | "disciplina" | "1ccoa" | "2ccoa"
+    )
+}
+
+fn infer_task_kind(title: &str, hint: Option<&str>) -> TaskKind {
+    let combined = format!(
+        "{} {}",
+        normalize_for_match(title),
+        hint.map(normalize_for_match).unwrap_or_default()
+    );
+
+    if combined.contains("prova")
+        || combined.contains("questionario")
+        || combined.contains("quiz")
+        || combined.contains("integrada")
+        || combined.contains("simulado")
+        || combined.contains("exame")
+        || combined.contains("avaliacao")
+    {
+        TaskKind::Exam
+    } else if combined.contains("projeto") || combined.contains("sprint") {
+        TaskKind::Project
+    } else if combined.contains("leitura") || combined.contains("revisao") || combined.contains("estudo") {
+        TaskKind::Study
+    } else {
+        TaskKind::Delivery
+    }
+}
+
+fn default_effort_for_kind(kind: TaskKind) -> u8 {
+    match kind {
+        TaskKind::Exam => 4,
+        TaskKind::Project => 4,
+        TaskKind::Delivery => 3,
+        TaskKind::Study => 2,
+        TaskKind::Other => 2,
+    }
+}
+
+fn detect_duplicate(
+    title_norm: &str,
+    matched_subject_id: Option<Uuid>,
+    existing_tasks: &[Task],
+) -> ImportDuplicateStatus {
+    for task in existing_tasks {
+        if normalize_for_match(&task.title) != title_norm {
+            continue;
+        }
+        let subject_compatible = match (matched_subject_id, task.subject_id) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        };
+        if subject_compatible {
+            return ImportDuplicateStatus::Duplicate {
+                existing_task_id: task.id,
+            };
+        }
+    }
+    ImportDuplicateStatus::New
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{FixedOffset, TimeZone, Utc};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::models::TaskStatus;
+
+    fn brt_ref(year: i32, month: u32, day: u32) -> DateTime<FixedOffset> {
+        let brt = FixedOffset::west_opt(3 * 3600).unwrap();
+        brt.with_ymd_and_hms(year, month, day, 12, 0, 0).unwrap()
+    }
+
+    fn sample_subjects() -> Vec<Subject> {
+        let sem = Uuid::new_v4();
+        vec![
+            Subject {
+                id: Uuid::new_v4(),
+                semester_id: sem,
+                name: "Linguagem de Programação".to_string(),
+                code: Some("1CCOA".to_string()),
+                passing_grade: 6.0,
+                color_hex: None,
+            },
+            Subject {
+                id: Uuid::new_v4(),
+                semester_id: sem,
+                name: "Cálculo Computacional e Estatística".to_string(),
+                code: Some("1CCOA".to_string()),
+                passing_grade: 6.0,
+                color_hex: None,
+            },
+            Subject {
+                id: Uuid::new_v4(),
+                semester_id: sem,
+                name: "Análise de Sistemas".to_string(),
+                code: Some("1CCOA".to_string()),
+                passing_grade: 6.0,
+                color_hex: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn parses_moodle_timeline_with_multiple_days_and_ignores_ui_noise() {
+        let subjects = sample_subjects();
+        let text = "\
+Linha do tempo
+Ordenar por datas
+
+quinta-feira, 10 dezembro 2026
+23:59
+Atividade 21 - Desafio Yu-Gi-Oh!
+Entrega da tarefa · 1CCOA - Linguagem de Programação
+Adicionar envio
+
+sexta-feira, 11 dezembro 2026
+19:00
+Questionário Integrada AC3
+Questionário fecha · Cálculo Computacional e Estatística
+Responder questionário
+Mostrar mais atividades
+";
+
+        let parsed = parse_moodle_text(text, brt_ref(2026, 12, 9), &subjects, &[]);
+        assert_eq!(parsed.len(), 2);
+
+        assert_eq!(parsed[0].title, "Atividade 21 - Desafio Yu-Gi-Oh!");
+        assert_eq!(parsed[0].kind, TaskKind::Delivery);
+        assert_eq!(parsed[0].matched_subject_id, Some(subjects[0].id));
+        // 10/12/2026 23:59 BRT (-03:00) == 11/12/2026 02:59 UTC
+        assert_eq!(
+            parsed[0].due_at,
+            Some(Utc.with_ymd_and_hms(2026, 12, 11, 2, 59, 0).unwrap())
+        );
+
+        assert_eq!(parsed[1].title, "Questionário Integrada AC3");
+        assert_eq!(parsed[1].kind, TaskKind::Exam);
+        assert_eq!(parsed[1].matched_subject_id, Some(subjects[1].id));
+        assert_eq!(
+            parsed[1].due_at,
+            Some(Utc.with_ymd_and_hms(2026, 12, 11, 22, 0, 0).unwrap())
+        );
+    }
+
+    #[test]
+    fn parses_upcoming_events_with_relative_dates_and_strips_moodle_suffix() {
+        let subjects = sample_subjects();
+        let text = "\
+Próximos eventos
+
+Entrega Sprint 3 está marcada para esta data
+Hoje, 23:59
+Tipo de evento: Evento de curso
+Curso: 1CCOA - Análise de Sistemas
+
+Lista de Estatística
+Amanhã, 18:30
+Curso: Calculo Computacional e Estatistica
+";
+
+        let parsed = parse_moodle_text(text, brt_ref(2026, 12, 10), &subjects, &[]);
+        assert_eq!(parsed.len(), 2);
+
+        assert_eq!(parsed[0].title, "Entrega Sprint 3");
+        assert_eq!(parsed[0].kind, TaskKind::Project);
+        assert_eq!(parsed[0].matched_subject_id, Some(subjects[2].id));
+        assert_eq!(
+            parsed[0].due_at,
+            Some(Utc.with_ymd_and_hms(2026, 12, 11, 2, 59, 0).unwrap())
+        );
+
+        assert_eq!(parsed[1].title, "Lista de Estatística");
+        assert_eq!(parsed[1].matched_subject_id, Some(subjects[1].id));
+        assert_eq!(
+            parsed[1].due_at,
+            Some(Utc.with_ymd_and_hms(2026, 12, 11, 21, 30, 0).unwrap())
+        );
+    }
+
+    #[test]
+    fn parses_single_activity_page_preserving_description() {
+        let subjects = sample_subjects();
+        let text = "\
+Entrega imagens
+Aberto: quinta-feira, 3 dez. 2026, 00:00
+Vencimento: quinta-feira, 10 dez. 2026, 23:59
+Curso: Cálculo Computacional e Estatística
+
+Coloque no nome da imagem os títulos do prompt:
+- Gere uma imagem de uma casa de Lego -> Casa_Lego
+";
+
+        let parsed = parse_moodle_text(text, brt_ref(2026, 12, 9), &subjects, &[]);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].title, "Entrega imagens");
+        assert_eq!(parsed[0].matched_subject_id, Some(subjects[1].id));
+        assert_eq!(
+            parsed[0].due_at,
+            Some(Utc.with_ymd_and_hms(2026, 12, 11, 2, 59, 0).unwrap())
+        );
+        let desc = parsed[0].description.as_deref().unwrap_or("");
+        assert!(desc.contains("Casa_Lego"));
+    }
+
+    #[test]
+    fn detects_duplicates_against_existing_tasks_and_within_same_paste() {
+        let subjects = sample_subjects();
+        let existing_id = Uuid::new_v4();
+        let existing = vec![Task {
+            id: existing_id,
+            subject_id: Some(subjects[0].id),
+            assessment_id: None,
+            title: "Atividade 21 - Desafio Yu-Gi-Oh!".to_string(),
+            description: None,
+            kind: TaskKind::Delivery,
+            status: TaskStatus::Todo,
+            due_at: None,
+            effort: 4,
+            manual_boost: 0,
+        }];
+
+        let text = "\
+Atividade 21 - Desafio Yu-Gi-Oh!
+10/12/2026 23:59
+Curso: Linguagem de Programação
+
+Atividade 21 - Desafio Yu-Gi-Oh!
+10/12/2026 23:59
+Curso: Linguagem de Programação
+
+Nova Entrega AC3
+15/12/2026 23:59
+Curso: Análise de Sistemas
+";
+
+        let parsed = parse_moodle_text(text, brt_ref(2026, 12, 9), &subjects, &existing);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed[0].duplicate_status,
+            ImportDuplicateStatus::Duplicate {
+                existing_task_id: existing_id
+            }
+        );
+        assert_eq!(parsed[1].duplicate_status, ImportDuplicateStatus::New);
+    }
+}

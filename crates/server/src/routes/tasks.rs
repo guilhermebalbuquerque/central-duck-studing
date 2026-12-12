@@ -1,9 +1,14 @@
+use std::collections::HashSet;
+
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use serde::Deserialize;
-use shared::dto::{CreateTaskRequest, UpdateTaskRequest};
+use shared::dto::{
+    BulkImportTasksRequest, BulkImportTasksResponse, CreateTaskRequest, UpdateTaskRequest,
+};
 use shared::models::Task;
+use shared::moodle_import::normalize_for_match;
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -257,4 +262,141 @@ pub async fn delete_task(
     }
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+const MAX_BULK_IMPORT_ITEMS: usize = 50;
+
+pub async fn bulk_import_tasks(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<BulkImportTasksRequest>,
+) -> Result<(StatusCode, Json<BulkImportTasksResponse>), AppError> {
+    if payload.items.is_empty() {
+        return Err(AppError::BadRequest(
+            "Selecione pelo menos uma tarefa para importar".to_string(),
+        ));
+    }
+    if payload.items.len() > MAX_BULK_IMPORT_ITEMS {
+        return Err(AppError::BadRequest(format!(
+            "É possível importar no máximo {MAX_BULK_IMPORT_ITEMS} tarefas por vez"
+        )));
+    }
+
+    let mut tx = state.db.begin().await?;
+
+    // Carrega disciplinas do usuário para validar ownership em O(1) dentro da transação.
+    let valid_subject_rows = sqlx::query("SELECT id FROM subjects WHERE user_id = $1")
+        .bind(auth.user_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    let mut valid_subjects: HashSet<Uuid> = HashSet::with_capacity(valid_subject_rows.len());
+    for row in valid_subject_rows {
+        valid_subjects.insert(row.try_get("id")?);
+    }
+
+    // Carrega tarefas existentes do usuário para deduplicação idempotente no servidor.
+    let existing_rows = sqlx::query("SELECT title, subject_id FROM tasks WHERE user_id = $1")
+        .bind(auth.user_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    let mut existing_pairs: Vec<(String, Option<Uuid>)> = Vec::with_capacity(existing_rows.len());
+    for row in existing_rows {
+        let existing_title: String = row.try_get("title")?;
+        let existing_subject: Option<Uuid> = row.try_get("subject_id")?;
+        existing_pairs.push((normalize_for_match(&existing_title), existing_subject));
+    }
+
+    let mut created = Vec::new();
+    let mut skipped_duplicates = 0usize;
+
+    for item in payload.items {
+        let title = item.title.trim().to_string();
+        if title.is_empty() {
+            return Err(AppError::BadRequest(
+                "O título da tarefa não pode ficar vazio".to_string(),
+            ));
+        }
+
+        if let Some(sid) = item.subject_id {
+            if !valid_subjects.contains(&sid) {
+                return Err(AppError::NotFound("Disciplina não encontrada".to_string()));
+            }
+        }
+
+        if let Some(aid) = item.assessment_id {
+            let row =
+                sqlx::query("SELECT subject_id FROM assessments WHERE id = $1 AND user_id = $2")
+                    .bind(aid)
+                    .bind(auth.user_id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or_else(|| AppError::NotFound("Avaliação não encontrada".to_string()))?;
+
+            if let Some(sid) = item.subject_id {
+                let assessment_subject_id: Uuid = row.try_get("subject_id")?;
+                if assessment_subject_id != sid {
+                    return Err(AppError::BadRequest(
+                        "A avaliação selecionada não pertence à disciplina informada".to_string(),
+                    ));
+                }
+            }
+        }
+
+        let title_norm = normalize_for_match(&title);
+        let is_duplicate = existing_pairs.iter().any(|(ex_title, ex_sub)| {
+            *ex_title == title_norm
+                && match (item.subject_id, *ex_sub) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                }
+        });
+        if is_duplicate {
+            skipped_duplicates += 1;
+            continue;
+        }
+
+        let id = Uuid::new_v4();
+        let description = item
+            .description
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let effort = item.effort.clamp(1, 5) as i16;
+        let manual_boost = item.manual_boost.clamp(-10, 10);
+
+        let row = sqlx::query(
+            r#"
+            INSERT INTO tasks
+                (id, user_id, subject_id, assessment_id, title, description, kind, status, due_at, effort, manual_boost)
+            VALUES
+                ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            RETURNING id, subject_id, assessment_id, title, description, kind, status, due_at, effort, manual_boost
+            "#,
+        )
+        .bind(id)
+        .bind(auth.user_id)
+        .bind(item.subject_id)
+        .bind(item.assessment_id)
+        .bind(&title)
+        .bind(&description)
+        .bind(task_kind_to_str(item.kind))
+        .bind(task_status_to_str(item.status))
+        .bind(item.due_at)
+        .bind(effort)
+        .bind(manual_boost)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        existing_pairs.push((title_norm, item.subject_id));
+        created.push(row_to_task(&row)?);
+    }
+
+    tx.commit().await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(BulkImportTasksResponse {
+            created,
+            skipped_duplicates,
+        }),
+    ))
 }

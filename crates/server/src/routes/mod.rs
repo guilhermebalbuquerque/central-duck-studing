@@ -63,6 +63,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/tasks",
             get(tasks::list_tasks).post(tasks::create_task),
         )
+        .route("/api/v1/tasks/import", post(tasks::bulk_import_tasks))
         .route(
             "/api/v1/tasks/{id}",
             patch(tasks::update_task).delete(tasks::delete_task),

@@ -94,8 +94,9 @@ A interface foi desenhada com estética **minimalista neutra** para leitura ráp
   - **`TechnicalContinuadasOnly`**: `AC1 (25%)`, `AC2 (35%)`, `AC3 (40%)` com as mesmas subavaliações ponderadas.
   - **`Custom`**: estrutura totalmente flexível para novas grades curriculares.
 
-### 3. Gestão Acadêmica & Sessões Multi-Dispositivo
+### 3. Gestão Acadêmica, Importador do Moodle & Sessões Multi-Dispositivo
 - CRUD completo de **semestres**, **disciplinas** (com código, cor e nota mínima), **avaliações** e **tarefas**, com busca rápida e formulários recolhíveis.
+- **Importador "Colar do Moodle":** cole o texto da *Linha do tempo*, *Próximos eventos* ou de uma página de tarefa do Moodle para extrair automaticamente títulos, prazos em horário local, tipos e disciplinas, com prévia revisável e deduplicação transacional (`POST /api/v1/tasks/import`).
 - Login com sessões revogáveis individualmente por dispositivo e tratamento amigável de *cold start* da API no plano gratuito do Render.
 
 ---
@@ -151,6 +152,7 @@ flowchart LR
 | **Avaliações** | `PATCH` | `/api/v1/assessments/{id}/score` | Lança ou atualiza a nota de uma avaliação. |
 | **Avaliações** | `PATCH` / `DELETE` | `/api/v1/assessments/{id}` | Edita metadados/peso ou remove avaliação. |
 | **Tarefas** | `GET` / `POST` | `/api/v1/tasks` | Lista ou cria tarefas/provas/entregas. |
+| **Tarefas** | `POST` | `/api/v1/tasks/import` | Importa tarefas em lote em transação única com deduplicação idempotente. |
 | **Tarefas** | `PATCH` / `DELETE` | `/api/v1/tasks/{id}` | Atualiza status, prazo, descrição, esforço ou remove tarefa. |
 | **Painel Hoje** | `GET` | `/api/v1/today` | Retorna resumo das disciplinas e fila priorizada do dia. |
 
@@ -231,7 +233,7 @@ Para deploy completo no **Neon + Render** e troubleshooting no Windows/Linux, co
 
 O workspace possui testes automatizados em todos os 3 crates, executados automaticamente a cada push/PR via [GitHub Actions](.github/workflows/ci.yml):
 
-- **`crates/shared` (9 testes):** matemática exata dos presets SPTech, proteção contra ciclos na árvore de avaliações, casos extremos de aprovação/reprovação e ranking explicável de prioridades.
+- **`crates/shared` (13 testes):** matemática exata dos presets SPTech, proteção contra ciclos na árvore de avaliações, casos extremos de aprovação/reprovação, ranking explicável de prioridades e parser do importador "Colar do Moodle" (datas PT-BR, casamento de disciplinas e deduplicação).
 - **`crates/server` (6 testes):** Argon2id, determinismo de tokens/hashes SHA-256, validação de credenciais e `DATABASE_URL`, rate limiter isolado por chave e precedência de `PORT`.
 - **`crates/desktop` (8 testes):** decodificação do ícone embutido, estados do farol semáforo, parsing seguro de cores/decimais, atualizações locais otimistas de notas/tarefas e **teste de regressão de glifos Unicode** para garantir renderização limpa sem caixas quebradas (`□`).
 

@@ -4,17 +4,22 @@ mod ui;
 
 use std::collections::{HashMap, HashSet};
 
+use chrono::Local;
 use iced::widget::{
-    button, column, container, horizontal_space, image, row, text, Space,
+    button, column, container, horizontal_space, image, row, text, text_editor, Space,
 };
 use iced::{Alignment, Element, Length, Size, Task, Theme};
 use shared::dto::{
-    AuthResponse, CreateAssessmentRequest, CreateSemesterRequest, CreateSubjectRequest,
-    CreateTaskRequest, LoginRequest, RegisterRequest, SubjectAssessmentsResponse,
-    SubjectDashboardItem, TodayDashboardResponse, UpdateTaskRequest, UserInfo,
+    AuthResponse, BulkImportTasksRequest, BulkImportTasksResponse, CreateAssessmentRequest,
+    CreateSemesterRequest, CreateSubjectRequest, CreateTaskRequest, LoginRequest, RegisterRequest,
+    SubjectAssessmentsResponse, SubjectDashboardItem, TodayDashboardResponse, UpdateTaskRequest,
+    UserInfo,
 };
 use shared::grades::SubjectGradeSummary;
-use shared::models::{Assessment, Semester, Task as StudyTask, TaskStatus, DEFAULT_PASSING_GRADE};
+use shared::models::{
+    Assessment, Semester, Subject, Task as StudyTask, TaskStatus, DEFAULT_PASSING_GRADE,
+};
+use shared::moodle_import::{parse_moodle_text, ImportDuplicateStatus, ParsedMoodleTask};
 use uuid::Uuid;
 
 use crate::api::{ApiClient, ApiError};
@@ -62,6 +67,13 @@ pub enum Tab {
     Tasks,
 }
 
+#[derive(Debug, Clone)]
+pub struct MoodleImportDraft {
+    pub selected: bool,
+    pub parsed: ParsedMoodleTask,
+    pub subject_id: Option<Uuid>,
+}
+
 pub struct App {
     pub(crate) screen: Screen,
     pub(crate) active_tab: Tab,
@@ -102,6 +114,12 @@ pub struct App {
     pub(crate) show_new_semester_form: bool,
     pub(crate) show_new_subject_form: bool,
     pub(crate) show_new_task_form: bool,
+    pub(crate) show_moodle_import: bool,
+
+    // Moodle paste importer
+    pub(crate) moodle_import_editor: text_editor::Content,
+    pub(crate) moodle_import_preview: Vec<MoodleImportDraft>,
+    pub(crate) moodle_import_feedback: Option<String>,
 
     // New semester form
     pub(crate) new_semester_name: String,
@@ -221,6 +239,16 @@ pub enum Message {
     TaskUpdated(Result<StudyTask, ApiError>),
     DeleteTask(Uuid),
     TaskDeleted(Uuid, Result<(), ApiError>),
+
+    // Moodle paste importer
+    ToggleMoodleImport,
+    MoodleImportEditorAction(text_editor::Action),
+    ParseMoodleImport,
+    ClearMoodleImport,
+    ToggleMoodleImportItem(usize, bool),
+    SetMoodleImportItemSubject(usize, SubjectOption),
+    ConfirmMoodleImport,
+    MoodleImportCompleted(Result<BulkImportTasksResponse, ApiError>),
 }
 
 impl App {
@@ -265,6 +293,11 @@ impl App {
             show_new_semester_form: false,
             show_new_subject_form: false,
             show_new_task_form: false,
+            show_moodle_import: false,
+
+            moodle_import_editor: text_editor::Content::new(),
+            moodle_import_preview: Vec::new(),
+            moodle_import_feedback: None,
 
             new_semester_name: String::new(),
             new_semester_starts_on: String::new(),
@@ -373,6 +406,10 @@ impl App {
         self.show_new_semester_form = false;
         self.show_new_subject_form = false;
         self.show_new_task_form = false;
+        self.show_moodle_import = false;
+        self.moodle_import_editor = text_editor::Content::new();
+        self.moodle_import_preview.clear();
+        self.moodle_import_feedback = None;
         self.pending_requests = 0;
         self.busy = false;
         self.busy_message.clear();
@@ -1336,6 +1373,9 @@ impl App {
             // Tasks
             Message::ToggleNewTaskForm => {
                 self.show_new_task_form = !self.show_new_task_form;
+                if self.show_new_task_form {
+                    self.show_moodle_import = false;
+                }
                 Task::none()
             }
             Message::ToggleTaskDetails(id) => {
@@ -1519,6 +1559,186 @@ impl App {
                         self.expanded_task_ids.remove(&id);
                         self.info_message = Some("Tarefa excluída.".to_string());
                         Task::none()
+                    }
+                    Err(err) => {
+                        self.handle_api_error(err);
+                        Task::none()
+                    }
+                }
+            }
+
+            // Moodle paste importer
+            Message::ToggleMoodleImport => {
+                self.show_moodle_import = !self.show_moodle_import;
+                if self.show_moodle_import {
+                    self.show_new_task_form = false;
+                }
+                self.error_message = None;
+                Task::none()
+            }
+            Message::MoodleImportEditorAction(action) => {
+                self.moodle_import_editor.perform(action);
+                Task::none()
+            }
+            Message::ParseMoodleImport => {
+                self.error_message = None;
+                self.info_message = None;
+                let raw = self.moodle_import_editor.text();
+                if raw.trim().is_empty() {
+                    self.moodle_import_preview.clear();
+                    self.moodle_import_feedback = Some(
+                        "Cole primeiro o texto copiado da Linha do tempo ou Próximos eventos do Moodle."
+                            .to_string(),
+                    );
+                    return Task::none();
+                }
+
+                let mut seen_subjects = HashSet::new();
+                let mut all_subjects: Vec<Subject> = Vec::new();
+                for item in &self.subjects {
+                    if seen_subjects.insert(item.subject.id) {
+                        all_subjects.push(item.subject.clone());
+                    }
+                }
+                if let Some(today) = &self.today_dashboard {
+                    for item in &today.subjects {
+                        if seen_subjects.insert(item.subject.id) {
+                            all_subjects.push(item.subject.clone());
+                        }
+                    }
+                }
+
+                let parsed = parse_moodle_text(
+                    &raw,
+                    Local::now().fixed_offset(),
+                    &all_subjects,
+                    &self.tasks,
+                );
+
+                if parsed.is_empty() {
+                    self.moodle_import_preview.clear();
+                    self.moodle_import_feedback = Some(
+                        "Nenhuma tarefa com data/horário reconhecível foi encontrada. Tente copiar o bloco completo com datas e títulos."
+                            .to_string(),
+                    );
+                    return Task::none();
+                }
+
+                self.moodle_import_preview = parsed
+                    .into_iter()
+                    .map(|p| {
+                        let is_new = matches!(p.duplicate_status, ImportDuplicateStatus::New);
+                        let subject_id = p.matched_subject_id;
+                        MoodleImportDraft {
+                            selected: is_new,
+                            parsed: p,
+                            subject_id,
+                        }
+                    })
+                    .collect();
+                self.moodle_import_feedback = None;
+                Task::none()
+            }
+            Message::ClearMoodleImport => {
+                self.moodle_import_editor = text_editor::Content::new();
+                self.moodle_import_preview.clear();
+                self.moodle_import_feedback = None;
+                Task::none()
+            }
+            Message::ToggleMoodleImportItem(idx, checked) => {
+                if let Some(draft) = self.moodle_import_preview.get_mut(idx) {
+                    draft.selected = checked;
+                }
+                Task::none()
+            }
+            Message::SetMoodleImportItemSubject(idx, option) => {
+                if let Some(draft) = self.moodle_import_preview.get_mut(idx) {
+                    draft.subject_id = option.id;
+                }
+                Task::none()
+            }
+            Message::ConfirmMoodleImport => {
+                if self.busy {
+                    return Task::none();
+                }
+                self.error_message = None;
+                self.info_message = None;
+
+                let items: Vec<CreateTaskRequest> = self
+                    .moodle_import_preview
+                    .iter()
+                    .filter(|d| d.selected)
+                    .map(|d| CreateTaskRequest {
+                        subject_id: d.subject_id,
+                        assessment_id: None,
+                        title: d.parsed.title.clone(),
+                        description: d.parsed.description.clone(),
+                        kind: d.parsed.kind,
+                        status: TaskStatus::Todo,
+                        due_at: d.parsed.due_at,
+                        effort: d.parsed.effort,
+                        manual_boost: 0,
+                    })
+                    .collect();
+
+                if items.is_empty() {
+                    self.error_message =
+                        Some("Marque pelo menos uma tarefa na prévia para importar.".to_string());
+                    return Task::none();
+                }
+
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                let payload = BulkImportTasksRequest { items };
+                self.begin_requests(1, "Importando tarefas do Moodle...");
+                Task::perform(
+                    async move { client.bulk_import_tasks(&payload).await },
+                    Message::MoodleImportCompleted,
+                )
+            }
+            Message::MoodleImportCompleted(result) => {
+                self.finish_request();
+                match result {
+                    Ok(res) => {
+                        let created_count = res.created.len();
+                        for task in &res.created {
+                            apply_task_update_locally(
+                                &mut self.tasks,
+                                &mut self.today_dashboard,
+                                self.task_filter,
+                                task,
+                            );
+                        }
+                        self.moodle_import_editor = text_editor::Content::new();
+                        self.moodle_import_preview.clear();
+                        self.moodle_import_feedback = None;
+                        self.show_moodle_import = false;
+
+                        let msg = match (created_count, res.skipped_duplicates) {
+                            (0, dup) if dup > 0 => format!(
+                                "Nenhuma tarefa nova: {dup} já estava(m) cadastrada(s)."
+                            ),
+                            (1, 0) => "1 tarefa importada do Moodle.".to_string(),
+                            (n, 0) => format!("{n} tarefas importadas do Moodle."),
+                            (1, dup) => {
+                                format!("1 tarefa importada ({dup} duplicada(s) ignorada(s)).")
+                            }
+                            (n, dup) => {
+                                format!("{n} tarefas importadas ({dup} duplicada(s) ignorada(s)).")
+                            }
+                        };
+                        self.info_message = Some(msg);
+
+                        if let Some(client) = self.api.clone() {
+                            self.begin_requests(1, "Atualizando painel...");
+                            Task::perform(
+                                async move { client.get_today().await },
+                                Message::TodayLoaded,
+                            )
+                        } else {
+                            Task::none()
+                        }
                     }
                     Err(err) => {
                         self.handle_api_error(err);

@@ -2,11 +2,12 @@ use std::collections::HashMap;
 
 use chrono::Utc;
 use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, pick_list, row, scrollable, text,
-    text_input, Column, Row, Space,
+    button, checkbox, column, container, horizontal_rule, horizontal_space, pick_list, row,
+    scrollable, text, text_editor, text_input, Column, Row, Space,
 };
 use iced::{Alignment, Color, Element, Length};
 use shared::models::TaskStatus;
+use shared::moodle_import::ImportDuplicateStatus;
 use uuid::Uuid;
 
 use crate::ui::{
@@ -26,6 +27,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
         "+ Nova tarefa"
     };
 
+    let import_btn_label = if app.show_moodle_import {
+        "Fechar importador"
+    } else {
+        "Importar do Moodle"
+    };
+
     let header = row![
         column![
             text("Tarefas")
@@ -38,12 +45,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ]
         .spacing(4)
         .width(Length::Fill),
+        button(text(import_btn_label).size(12))
+            .padding([8, 14])
+            .style(theme::secondary_button)
+            .on_press(Message::ToggleMoodleImport),
         button(text(new_btn_label).size(12))
             .padding([8, 14])
             .style(theme::primary_button)
             .on_press(Message::ToggleNewTaskForm),
     ]
-    .spacing(12)
+    .spacing(10)
     .align_y(Alignment::Center);
 
     let mut subject_options = vec![SubjectOption {
@@ -89,6 +100,165 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .spacing(16)
         .max_width(1040.0)
         .width(Length::Fill);
+
+    if app.show_moodle_import {
+        let mut import_col = column![
+            text("Importar do Moodle (Colar texto)")
+                .size(15)
+                .font(theme::font_semibold())
+                .color(p.text_primary),
+            text("No Moodle, abra Linha do tempo, Próximos eventos ou a página de uma atividade, copie o texto (Ctrl+C) e cole abaixo (Ctrl+V).")
+                .size(12)
+                .color(p.text_muted),
+            text_editor(&app.moodle_import_editor)
+                .placeholder("Cole aqui o texto copiado do Moodle...")
+                .on_action(Message::MoodleImportEditorAction)
+                .style(theme::text_editor_style)
+                .padding(10)
+                .height(Length::Fixed(140.0)),
+            row![
+                button(text("Analisar texto").size(12))
+                    .padding([8, 14])
+                    .style(theme::primary_button)
+                    .on_press(Message::ParseMoodleImport),
+                button(text("Limpar").size(12))
+                    .padding([8, 12])
+                    .style(theme::secondary_button)
+                    .on_press(Message::ClearMoodleImport),
+                horizontal_space(),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10);
+
+        if let Some(feedback) = &app.moodle_import_feedback {
+            import_col = import_col.push(text(feedback).size(12).color(p.text_muted));
+        }
+
+        if !app.moodle_import_preview.is_empty() {
+            let selected_count = app
+                .moodle_import_preview
+                .iter()
+                .filter(|d| d.selected)
+                .count();
+            let dup_count = app
+                .moodle_import_preview
+                .iter()
+                .filter(|d| matches!(d.parsed.duplicate_status, ImportDuplicateStatus::Duplicate { .. }))
+                .count();
+            let new_count = app.moodle_import_preview.len().saturating_sub(dup_count);
+
+            let mut preview_list = Column::new().spacing(8);
+            for (idx, draft) in app.moodle_import_preview.iter().enumerate() {
+                let is_dup = matches!(
+                    draft.parsed.duplicate_status,
+                    ImportDuplicateStatus::Duplicate { .. }
+                );
+                let due_label = match draft.parsed.due_at {
+                    Some(dt) => format!("Prazo: {}", format_datetime_br(dt)),
+                    None => "Sem prazo detectado".to_string(),
+                };
+                let mut meta_parts = vec![
+                    task_kind_label(draft.parsed.kind).to_string(),
+                    format!("Esforço {}/5", draft.parsed.effort),
+                    due_label,
+                ];
+                if let Some(raw_course) = &draft.parsed.raw_course {
+                    meta_parts.push(format!("Moodle: {raw_course}"));
+                }
+
+                let status_text = if is_dup {
+                    text("Já cadastrada").size(11).color(p.farol_yellow)
+                } else {
+                    text("Nova").size(11).color(p.farol_green)
+                };
+
+                let chosen_subject = subject_options
+                    .iter()
+                    .find(|opt| opt.id == draft.subject_id)
+                    .cloned()
+                    .or_else(|| subject_options.first().cloned());
+
+                let row_content = row![
+                    checkbox("", draft.selected)
+                        .on_toggle(move |checked| Message::ToggleMoodleImportItem(idx, checked))
+                        .style(theme::checkbox_style),
+                    column![
+                        row![
+                            text(&draft.parsed.title)
+                                .size(14)
+                                .font(theme::font_semibold())
+                                .color(p.text_primary)
+                                .width(Length::Fill),
+                            status_text,
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                        text(meta_parts.join("  |  "))
+                            .size(11)
+                            .color(p.text_muted),
+                    ]
+                    .spacing(3)
+                    .width(Length::FillPortion(3)),
+                    pick_list(
+                        subject_options.clone(),
+                        chosen_subject,
+                        move |opt| Message::SetMoodleImportItemSubject(idx, opt),
+                    )
+                    .style(theme::pick_list_style)
+                    .menu_style(theme::pick_list_menu_style)
+                    .padding(7)
+                    .width(Length::FillPortion(2)),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center);
+
+                preview_list = preview_list.push(
+                    container(row_content)
+                        .padding([10, 12])
+                        .width(Length::Fill)
+                        .style(theme::subcard_style),
+                );
+            }
+
+            let confirm_label = if selected_count == 1 {
+                "Importar 1 tarefa".to_string()
+            } else {
+                format!("Importar {selected_count} tarefas")
+            };
+
+            import_col = import_col.push(horizontal_rule(1));
+            import_col = import_col.push(
+                row![
+                    text(format!(
+                        "Prévia: {} novas | {} já cadastradas",
+                        new_count, dup_count
+                    ))
+                    .size(12)
+                    .font(theme::font_semibold())
+                    .color(p.text_primary),
+                    horizontal_space(),
+                    button(text(confirm_label).size(12))
+                        .padding([8, 16])
+                        .style(theme::success_button)
+                        .on_press_maybe(
+                            (!app.busy && selected_count > 0)
+                                .then_some(Message::ConfirmMoodleImport)
+                        ),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            );
+            import_col = import_col.push(preview_list);
+        }
+
+        let import_card = container(import_col)
+            .padding(16)
+            .width(Length::Fill)
+            .style(theme::card_style);
+        body = body.push(import_card);
+    }
 
     if app.show_new_task_form {
         let create_form = container(

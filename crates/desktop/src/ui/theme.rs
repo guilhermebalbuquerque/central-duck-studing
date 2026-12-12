@@ -1,6 +1,6 @@
 use iced::font::{Font, Weight};
 use iced::widget::overlay::menu;
-use iced::widget::{button, checkbox, container, pick_list, progress_bar, text_input};
+use iced::widget::{button, checkbox, container, pick_list, progress_bar, text_editor, text_input};
 use iced::{Background, Border, Color, Theme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -404,6 +404,28 @@ pub fn input_style(theme: &Theme, status: text_input::Status) -> text_input::Sty
     };
 
     text_input::Style {
+        background: Background::Color(p.bg_input),
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        icon: p.text_muted,
+        placeholder: Color::from_rgba(p.text_muted.r, p.text_muted.g, p.text_muted.b, 0.72),
+        value: p.text_primary,
+        selection: Color::from_rgba(p.text_primary.r, p.text_primary.g, p.text_primary.b, 0.18),
+    }
+}
+
+pub fn text_editor_style(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
+    let p = palette(theme);
+    let border_color = match status {
+        text_editor::Status::Focused => p.text_primary,
+        text_editor::Status::Hovered => p.border_hover,
+        text_editor::Status::Active | text_editor::Status::Disabled => p.border,
+    };
+
+    text_editor::Style {
         background: Background::Color(p.bg_input),
         border: Border {
             color: border_color,

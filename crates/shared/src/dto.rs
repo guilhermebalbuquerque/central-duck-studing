@@ -4,7 +4,8 @@ use uuid::Uuid;
 
 use crate::grades::SubjectGradeSummary;
 use crate::models::{
-    Assessment, AssessmentKind, Semester, Subject, TaskKind, TaskStatus, DEFAULT_PASSING_GRADE,
+    Assessment, AssessmentKind, Semester, Subject, Task, TaskKind, TaskStatus,
+    DEFAULT_PASSING_GRADE,
 };
 use crate::presets::GradingPreset;
 use crate::priority::PrioritizedTask;
@@ -149,6 +150,17 @@ pub struct UpdateTaskRequest {
     pub due_at: Option<Option<DateTime<Utc>>>,
     pub effort: Option<u8>,
     pub manual_boost: Option<i16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BulkImportTasksRequest {
+    pub items: Vec<CreateTaskRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BulkImportTasksResponse {
+    pub created: Vec<Task>,
+    pub skipped_duplicates: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
