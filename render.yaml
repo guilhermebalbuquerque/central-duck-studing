@@ -15,6 +15,6 @@ services:
       - key: SESSION_TTL_DAYS
         value: "30"
       - key: ALLOW_REGISTRATION
-        value: "true"
+        sync: false
       - key: RUST_LOG
         value: info,server=info
