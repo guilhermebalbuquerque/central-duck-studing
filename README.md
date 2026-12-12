@@ -27,6 +27,22 @@
 
 </div>
 
+<details>
+<summary><strong>🇬🇧 English Summary (for international visitors &amp; recruiters)</strong></summary>
+
+<br />
+
+**Central Duck Studing** is a full-stack cross-platform academic organizer written **100% in Rust** (no Electron):
+
+- **Shared Domain (`crates/shared`):** Hierarchical weighted grade tree calculator with what-if simulator & excellence targets (`7.5` / `8.5` / `9.5`), explainable daily priority engine (`rank_tasks`), and a multi-format Moodle paste parser with transactional deduplication.
+- **REST API (`crates/server`):** Built with **Axum 0.8 + SQLx 0.8** and deployed on **Render** (non-root Docker) backed by **Neon PostgreSQL** (mandatory TLS). Features **Argon2id** password hashing, 256-bit opaque revocable sessions (stored as SHA-256 hashes), strict `user_id` scoping, rate limiting, and `ALLOW_REGISTRATION` lock.
+- **Native Desktop (`crates/desktop`):** Built with **`iced` 0.13** for **Windows & Linux**, featuring OS keyring storage, Dark Graphite / Light Paper themes, traffic-light urgency indicators, inline task editing, and multi-device session management.
+- **Engineering Standards:** All Git commit messages follow **English Conventional Commits**, automated CI runs `cargo check` + 34 tests across all 3 crates, and GitHub Releases publish pre-built Windows `.zip`, Linux `.tar.gz`, and `SHA256SUMS.txt`.
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md) for guidelines.
+
+</details>
+
 ---
 
 ## Visão Geral
