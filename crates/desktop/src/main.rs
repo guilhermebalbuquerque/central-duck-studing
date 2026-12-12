@@ -19,7 +19,9 @@ use shared::grades::SubjectGradeSummary;
 use shared::models::{
     Assessment, Semester, Subject, Task as StudyTask, TaskStatus, DEFAULT_PASSING_GRADE,
 };
-use shared::moodle_import::{parse_moodle_text, ImportDuplicateStatus, ParsedMoodleTask};
+use shared::moodle_import::{
+    is_only_url_paste, parse_moodle_text, ImportDuplicateStatus, ParsedMoodleTask,
+};
 use uuid::Uuid;
 
 use crate::api::{ApiClient, ApiError};
@@ -1587,7 +1589,16 @@ impl App {
                 if raw.trim().is_empty() {
                     self.moodle_import_preview.clear();
                     self.moodle_import_feedback = Some(
-                        "Cole primeiro o texto copiado da Linha do tempo ou Próximos eventos do Moodle."
+                        "Cole primeiro o texto copiado da Linha do tempo, Próximos eventos ou da página da atividade no Moodle."
+                            .to_string(),
+                    );
+                    return Task::none();
+                }
+
+                if is_only_url_paste(&raw) {
+                    self.moodle_import_preview.clear();
+                    self.moodle_import_feedback = Some(
+                        "Você colou um link. Como o Moodle da SPTech bloqueia acesso externo por URL, abra a atividade no navegador, selecione o conteúdo (Ctrl+A), copie (Ctrl+C) e cole o texto aqui."
                             .to_string(),
                     );
                     return Task::none();

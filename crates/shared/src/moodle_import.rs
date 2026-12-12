@@ -73,16 +73,21 @@ pub fn parse_moodle_text(
     }
 
     let raw_items = if looks_like_single_activity_page(&lines) {
-        parse_single_activity_page(&lines, reference_local)
+        parse_single_activity_page(&lines, reference_local, subjects)
     } else {
-        parse_timeline_or_upcoming(&lines, reference_local)
+        let parsed = parse_timeline_or_upcoming(&lines, reference_local);
+        if parsed.is_empty() && !looks_like_only_url(&lines) {
+            parse_single_activity_page(&lines, reference_local, subjects)
+        } else {
+            parsed
+        }
     };
 
     let mut seen_in_batch: HashSet<String> = HashSet::new();
     let mut results = Vec::new();
 
     for item in raw_items {
-        let title = clean_moodle_title(&item.title);
+        let title = collapse_spaces(&clean_moodle_title(&item.title));
         if title.is_empty() || is_ui_noise_line(&title) {
             continue;
         }
@@ -139,49 +144,163 @@ struct RawParsedItem {
     raw_kind_hint: Option<String>,
 }
 
-fn looks_like_single_activity_page(lines: &[String]) -> bool {
-    let due_markers = lines
+/// Indica se o texto colado contém apenas uma URL (ex.: link direto do Moodle).
+pub fn is_only_url_paste(raw_text: &str) -> bool {
+    let lines: Vec<String> = raw_text
+        .lines()
+        .map(|l| l.trim().to_string())
+        .collect();
+    looks_like_only_url(&lines)
+}
+
+fn looks_like_only_url(lines: &[String]) -> bool {
+    let non_empty: Vec<&str> = lines
         .iter()
-        .filter(|l| {
-            let norm = normalize_for_match(l);
-            norm.starts_with("vencimento ")
-                || norm.starts_with("data de entrega ")
-                || norm.starts_with("fecha ")
-        })
-        .count();
-    due_markers == 1
+        .map(String::as_str)
+        .filter(|l| !l.is_empty())
+        .collect();
+    non_empty.len() == 1
+        && (non_empty[0].starts_with("http://") || non_empty[0].starts_with("https://"))
+}
+
+fn collapse_spaces(input: &str) -> String {
+    input.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn looks_like_single_activity_page(lines: &[String]) -> bool {
+    let mut due_markers = 0usize;
+    let mut has_assign_status_marker = false;
+
+    for l in lines {
+        let norm = normalize_for_match(l);
+        if norm.starts_with("vencimento ")
+            || norm.starts_with("data de entrega ")
+            || norm.starts_with("fecha ")
+            || norm == "data de entrega"
+            || norm == "vencimento"
+        {
+            due_markers += 1;
+        }
+        if norm == "status de envio"
+            || norm.starts_with("status de envio ")
+            || norm == "status da avaliacao"
+            || norm.starts_with("status da avaliacao ")
+            || norm == "envios de arquivo"
+            || norm == "comentarios sobre o envio"
+            || norm == "remover envio"
+            || norm == "tempo restante"
+            || norm.starts_with("tempo restante ")
+        {
+            has_assign_status_marker = true;
+        }
+    }
+
+    due_markers == 1 || has_assign_status_marker
+}
+
+fn looks_like_course_header_line(line: &str, subjects: &[Subject]) -> bool {
+    if line.len() > 110 {
+        return false;
+    }
+    let norm = normalize_for_match(line);
+    // Padrões comuns do cabeçalho de curso na SPTech: "1CCOA - Cálculo Computacional e Estatística 2026/2"
+    if (norm.starts_with("1ccoa ") || norm.starts_with("2ccoa ") || norm.starts_with("3ccoa "))
+        && (line.contains(" - ") || line.contains("202"))
+    {
+        return true;
+    }
+    match_subject(line, subjects).is_some()
+        && (line.contains("202") || line.contains(" - ") || norm.split_whitespace().count() <= 8)
+}
+
+fn looks_like_section_breadcrumb_line(line: &str) -> bool {
+    let norm = normalize_for_match(line);
+    (norm.starts_with("aula ")
+        || norm.starts_with("semana ")
+        || norm.starts_with("modulo ")
+        || norm.starts_with("topico ")
+        || norm.starts_with("unidade "))
+        && line.len() <= 70
+}
+
+fn is_assign_footer_marker(line: &str) -> bool {
+    let norm = normalize_for_match(line);
+    norm == "status de envio"
+        || norm.starts_with("status de envio ")
+        || norm == "status da avaliacao"
+        || norm.starts_with("status da avaliacao ")
+        || norm == "ultima modificacao"
+        || norm.starts_with("ultima modificacao ")
+        || norm == "envios de arquivo"
+        || norm == "comentarios sobre o envio"
+        || norm == "remover envio"
+        || norm == "editar envio"
+        || norm == "adicionar envio"
 }
 
 fn parse_single_activity_page(
     lines: &[String],
     reference_local: DateTime<FixedOffset>,
+    subjects: &[Subject],
 ) -> Vec<RawParsedItem> {
     let mut title = String::new();
     let mut due_at = None;
     let mut raw_course = None;
     let mut desc_lines: Vec<String> = Vec::new();
     let mut passed_due_or_open = false;
+    let mut in_footer_table = false;
+    let mut expect_due_on_next_line = false;
 
     for line in lines {
         if line.is_empty() {
-            if passed_due_or_open && !desc_lines.is_empty() {
+            if passed_due_or_open && !in_footer_table && !desc_lines.is_empty() {
                 desc_lines.push(String::new());
             }
             continue;
         }
 
-        if is_ui_noise_line(line) {
-            continue;
+        if expect_due_on_next_line {
+            expect_due_on_next_line = false;
+            if let Some(dt) = parse_datetime_inline(line, reference_local) {
+                due_at = Some(dt);
+                continue;
+            }
         }
 
         let norm = normalize_for_match(line);
-        if let Some(rest) = strip_label_prefix(line, &["vencimento:", "data de entrega:", "fecha:"])
-        {
+
+        // Captura prazo tanto no formato "Vencimento: ..." quanto em tabela "Data de entrega\t..." ou em duas linhas
+        if let Some(rest) = strip_label_prefix(
+            line,
+            &["vencimento:", "data de entrega:", "fecha:", "data de entrega\t", "vencimento\t"],
+        ) {
             if let Some(dt) = parse_datetime_inline(rest, reference_local) {
                 due_at = Some(dt);
             }
             passed_due_or_open = true;
-            desc_lines.push(line.clone());
+            if !in_footer_table {
+                desc_lines.push(line.clone());
+            }
+            continue;
+        }
+        if norm == "data de entrega" || norm == "vencimento" {
+            expect_due_on_next_line = true;
+            passed_due_or_open = true;
+            continue;
+        }
+
+        if is_assign_footer_marker(line) {
+            in_footer_table = true;
+            continue;
+        }
+
+        if in_footer_table {
+            // Dentro da tabela de envio no rodapé, só procuramos eventual "Data de entrega" (já tratada acima)
+            // e ignoramos status/anexos/comentários para não poluir a descrição.
+            continue;
+        }
+
+        if is_ui_noise_line(line) {
             continue;
         }
 
@@ -199,8 +318,25 @@ fn parse_single_activity_page(
             continue;
         }
 
-        if title.is_empty() && !passed_due_or_open && !norm.starts_with("arquivo ") {
-            title = line.clone();
+        if title.is_empty() && !passed_due_or_open {
+            if raw_course.is_none() && looks_like_course_header_line(line, subjects) {
+                raw_course = Some(line.clone());
+                continue;
+            }
+            if looks_like_section_breadcrumb_line(line) {
+                continue;
+            }
+            if !norm.starts_with("arquivo ") {
+                title = collapse_spaces(line);
+                continue;
+            }
+        }
+
+        // Evita duplicar o título repetido (breadcrumb + <h1>) como primeira linha da descrição
+        if desc_lines.is_empty()
+            && !title.is_empty()
+            && normalize_for_match(line) == normalize_for_match(&title)
+        {
             continue;
         }
 
@@ -595,6 +731,17 @@ fn is_ui_noise_line(line: &str) -> bool {
             | "pagina inicial"
             | "painel"
             | "meus cursos"
+            | "ir para o conteudo principal"
+            | "alternar menu"
+            | "notificacoes"
+            | "mensagens"
+            | "abrir indice do curso"
+            | "fechar indice do curso"
+            | "curso"
+            | "notas"
+            | "participantes"
+            | "competencias"
+            | "emblemas"
             | "buscar por nome ou tipo de atividade"
             | "ir para o calendario"
             | "nova atividade"
@@ -637,14 +784,15 @@ fn extract_time_token(s: &str) -> Option<(NaiveTime, bool)> {
     }
 
     if is_pm {
-        if hour == 0 || hour > 12 {
+        // O Moodle PT-BR às vezes exibe formato 24h com sufixo "PM" (ex.: "23:54 PM").
+        if hour == 0 || hour > 23 {
             return None;
         }
         if hour < 12 {
             hour += 12;
         }
     } else if is_am {
-        if hour == 0 || hour > 12 {
+        if hour == 0 || hour > 23 {
             return None;
         }
         if hour == 12 {
@@ -1127,5 +1275,84 @@ Curso: Análise de Sistemas
             }
         );
         assert_eq!(parsed[1].duplicate_status, ImportDuplicateStatus::New);
+    }
+
+    #[test]
+    fn parses_real_sptech_assignment_page_without_due_date_and_cleans_footer() {
+        let subjects = sample_subjects();
+        // Caso real copiado de https://moodle.sptech.school/mod/assign/view.php?id=36983
+        let text = "\
+1CCOA - Cálculo Computacional e Estatística 2026/2
+Aula 31 - 08/12/2026
+Mini Desafio - Fluxo de Dados  (e-commerce)
+Mini Desafio - Fluxo de Dados  (e-commerce)
+
+Mini Desafio: As 4 Análises no E-commerce (Olist)
+Você acaba de entrar como analista de dados na Olist.
+O que entregar:
+Notebook ou projeto (Python, ou R) com o código organizado por etapa e comentado.
+
+Editar envio
+Remover envio
+Status de envio
+Status de envio
+Enviado para avaliação
+Status da avaliação
+Não avaliado
+Última modificação
+terça-feira, 8 dez. 2026, 23:54
+Envios de arquivo
+entrega.zip
+8 dezembro 2026, 23:54 PM
+Comentários sobre o envio
+Comentários (0)
+";
+
+        let parsed = parse_moodle_text(text, brt_ref(2026, 12, 12), &subjects, &[]);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].title, "Mini Desafio - Fluxo de Dados (e-commerce)");
+        assert_eq!(parsed[0].matched_subject_id, Some(subjects[1].id));
+        assert_eq!(parsed[0].due_at, None);
+        assert_eq!(parsed[0].kind, TaskKind::Delivery);
+
+        let desc = parsed[0].description.as_deref().unwrap_or("");
+        assert!(desc.contains("As 4 Análises no E-commerce (Olist)"));
+        assert!(desc.contains("Notebook ou projeto"));
+        assert!(!desc.contains("Status de envio"));
+        assert!(!desc.contains("Última modificação"));
+    }
+
+    #[test]
+    fn rejects_url_only_paste_and_parses_table_due_date_in_two_lines() {
+        let subjects = sample_subjects();
+        assert!(is_only_url_paste(
+            "https://moodle.sptech.school/mod/assign/view.php?id=36983"
+        ));
+        assert!(parse_moodle_text(
+            "https://moodle.sptech.school/mod/assign/view.php?id=36983",
+            brt_ref(2026, 12, 12),
+            &subjects,
+            &[],
+        )
+        .is_empty());
+
+        let text = "\
+1CCOA - Linguagem de Programação 2026/2
+Aula 32 - 12/12/2026
+Atividade 22 - Coleções
+Atividade 22 - Coleções
+Resolva os exercícios propostos no enunciado.
+Status de envio
+Data de entrega
+sexta-feira, 18 dez. 2026, 23:59
+";
+        let parsed = parse_moodle_text(text, brt_ref(2026, 12, 12), &subjects, &[]);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].title, "Atividade 22 - Coleções");
+        assert_eq!(parsed[0].matched_subject_id, Some(subjects[0].id));
+        assert_eq!(
+            parsed[0].due_at,
+            Some(Utc.with_ymd_and_hms(2026, 12, 19, 2, 59, 0).unwrap())
+        );
     }
 }

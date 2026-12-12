@@ -233,7 +233,7 @@ Para deploy completo no **Neon + Render** e troubleshooting no Windows/Linux, co
 
 O workspace possui testes automatizados em todos os 3 crates, executados automaticamente a cada push/PR via [GitHub Actions](.github/workflows/ci.yml):
 
-- **`crates/shared` (13 testes):** matemática exata dos presets SPTech, proteção contra ciclos na árvore de avaliações, casos extremos de aprovação/reprovação, ranking explicável de prioridades e parser do importador "Colar do Moodle" (datas PT-BR, casamento de disciplinas e deduplicação).
+- **`crates/shared` (15 testes):** matemática exata dos presets SPTech, proteção contra ciclos na árvore de avaliações, casos extremos de aprovação/reprovação, ranking explicável de prioridades e parser do importador "Colar do Moodle" (datas PT-BR, páginas de atividade com ou sem prazo, casamento de disciplinas e deduplicação).
 - **`crates/server` (6 testes):** Argon2id, determinismo de tokens/hashes SHA-256, validação de credenciais e `DATABASE_URL`, rate limiter isolado por chave e precedência de `PORT`.
 - **`crates/desktop` (8 testes):** decodificação do ícone embutido, estados do farol semáforo, parsing seguro de cores/decimais, atualizações locais otimistas de notas/tarefas e **teste de regressão de glifos Unicode** para garantir renderização limpa sem caixas quebradas (`□`).
 

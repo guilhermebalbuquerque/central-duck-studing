@@ -70,7 +70,7 @@ Este arquivo funciona como **pool de memória persistente entre chats** no Antig
 ## 5. Estado Atual das Fases, Ambiente & Pendências
 
 - **MVP v1 + Redesign, Produção & Importador Moodle:**
-  - **Domínio (`crates/shared`):** 13 testes unitários aprovados (notas hierárquicas, presets, prioridade e parser `moodle_import` multi-formato PT-BR com deduplicação).
+  - **Domínio (`crates/shared`):** 15 testes unitários aprovados (notas hierárquicas, presets, prioridade e parser `moodle_import` multi-formato PT-BR com suporte a páginas de atividade com/sem prazo e deduplicação).
   - **Backend (`crates/server`):** Migrations PostgreSQL, auth Argon2id/SHA-256, rate limit, CRUDs isolados por `user_id`, `/api/v1/today` (`tokio::try_join!`), `POST /api/v1/tasks/import` transacional em lote + utilitário `seed_moodle`.
   - **Desktop (`crates/desktop`):** Visual minimalista neutro (Claro/Escuro salvo no `keyring`), **farol semáforo**, ícone do pato (`duck-icon`), cache de disciplinas, UI otimista e painel recolhível **Importar do Moodle** (editor multi-linha + prévia revisável).
   - **CI & Deploy:** `.github/workflows/ci.yml` (Ubuntu `cargo check` + `cargo test`), `Dockerfile`, `.dockerignore`, `render.yaml`, API **Live em produção no Render** (`https://central-duck-studing-api.onrender.com`, auto-deploy na `main`), `docs/SETUP_DEPLOY.md`, `README.md` profissional com galeria ativa (`docs/screenshots/{dark-mode,light-mode,subjects-grades}.png`).
@@ -88,4 +88,4 @@ Este arquivo funciona como **pool de memória persistente entre chats** no Antig
   - **2026-12-10 (2):** Novo `README.md` profissional (`ee1ab2d`) e licença dupla `MIT OR Apache-2.0` (`c95a1b6`, `55b13dc`).
   - **2026-12-11 (1):** Deploy no Render (`https://central-duck-studing-api.onrender.com`, `200 OK`) + otimizações de desempenho (`tokio::try_join!`, validação de `DATABASE_URL`, cache de disciplinas, UI otimista, remoção do banner pulando no topo; `49ea9ba`, 23/23 testes).
   - **2026-12-11 (2):** Captura dos 3 prints pixel-perfect (`1280x840`) via `iced::window::screenshot` em `docs/screenshots/` (sem dados pessoais) e ativação da galeria no `README.md` (`cf8f17e`).
-  - **2026-12-12:** Importador **"Colar do Moodle"** completo (`shared::moodle_import`, `POST /api/v1/tasks/import` transacional com deduplicação, UI com `text_editor` e prévia revisável na aba Tarefas; 27/27 testes). (SPTech bloqueia API e `.ics` em `/calendar/export.php` -> `no export`.)
+  - **2026-12-12:** Importador **"Colar do Moodle"** completo (`shared::moodle_import`, `POST /api/v1/tasks/import` transacional com deduplicação, UI com `text_editor` e prévia revisável na aba Tarefas; `922c476`) + correção/regressão para páginas de atividade sem `Vencimento:` (`mod/assign/view.php?id=36983`), limpeza da tabela `Status de envio` e aviso amigável para colagem de URL pura (29/29 testes). (SPTech bloqueia API e `.ics` em `/calendar/export.php` -> `no export`.)
