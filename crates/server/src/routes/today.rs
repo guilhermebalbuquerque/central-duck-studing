@@ -90,7 +90,8 @@ pub async fn get_today_dashboard(
     let tasks_fut = async {
         let task_rows = sqlx::query(
             r#"
-            SELECT id, subject_id, assessment_id, title, description, kind, status, due_at, effort, manual_boost
+            SELECT id, subject_id, assessment_id, title, description, kind, status, due_at, effort, manual_boost,
+                   external_source, external_id, external_url
             FROM tasks
             WHERE user_id = $1
             ORDER BY due_at ASC NULLS LAST, created_at DESC

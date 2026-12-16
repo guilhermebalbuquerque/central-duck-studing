@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::auth::AuthUser;
 use crate::error::AppError;
 use crate::routes::row_to_semester;
+use crate::security::{validate_text_len, MAX_NAME_LEN};
 use crate::state::AppState;
 
 pub async fn list_semesters(
@@ -45,6 +46,7 @@ pub async fn create_semester(
             "O nome do semestre não pode ficar vazio".to_string(),
         ));
     }
+    validate_text_len(&name, MAX_NAME_LEN, "O nome do semestre")?;
     if let (Some(starts_on), Some(ends_on)) = (payload.starts_on, payload.ends_on) {
         if ends_on < starts_on {
             return Err(AppError::BadRequest(
@@ -114,6 +116,7 @@ pub async fn update_semester(
                 "O nome do semestre não pode ficar vazio".to_string(),
             ));
         }
+        validate_text_len(&trimmed, MAX_NAME_LEN, "O nome do semestre")?;
         semester.name = trimmed;
     }
     if let Some(starts_on) = payload.starts_on {

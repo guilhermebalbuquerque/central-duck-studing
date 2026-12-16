@@ -4,7 +4,10 @@ pub mod subjects;
 pub mod tasks;
 pub mod today;
 
-use axum::http::header::{CACHE_CONTROL, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS};
+use axum::http::header::{
+    CACHE_CONTROL, REFERRER_POLICY, STRICT_TRANSPORT_SECURITY, X_CONTENT_TYPE_OPTIONS,
+    X_FRAME_OPTIONS,
+};
 use axum::http::{HeaderValue, Request};
 use axum::middleware::{self, Next};
 use axum::response::Response;
@@ -86,6 +89,10 @@ async fn security_headers(req: Request<axum::body::Body>, next: Next) -> Respons
     headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+    );
     res
 }
 
@@ -209,5 +216,8 @@ pub(crate) fn row_to_task(row: &PgRow) -> Result<Task, AppError> {
         due_at: row.try_get("due_at")?,
         effort: effort_i16.clamp(1, 5) as u8,
         manual_boost: row.try_get("manual_boost")?,
+        external_source: row.try_get("external_source")?,
+        external_id: row.try_get("external_id")?,
+        external_url: row.try_get("external_url")?,
     })
 }

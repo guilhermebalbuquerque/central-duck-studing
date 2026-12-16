@@ -10,6 +10,11 @@ iced = { version = "0.13", features = ["tokio", "image"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio-tungstenite = "0.26"
+futures-util = "0.3"
+scraper = "0.22"
+url = "2"
+open = "5"
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

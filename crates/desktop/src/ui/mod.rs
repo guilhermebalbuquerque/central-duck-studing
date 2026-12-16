@@ -294,15 +294,26 @@ pub enum TaskFilter {
     Todo,
     InProgress,
     Done,
+    NoDueDate,
 }
 
 impl TaskFilter {
     pub fn to_api_status(self) -> Option<TaskStatus> {
         match self {
-            TaskFilter::All => None,
+            TaskFilter::All | TaskFilter::NoDueDate => None,
             TaskFilter::Todo => Some(TaskStatus::Todo),
             TaskFilter::InProgress => Some(TaskStatus::InProgress),
             TaskFilter::Done => Some(TaskStatus::Done),
+        }
+    }
+
+    pub fn matches_task(self, task: &Task) -> bool {
+        match self {
+            TaskFilter::All => true,
+            TaskFilter::Todo => task.status == TaskStatus::Todo,
+            TaskFilter::InProgress => task.status == TaskStatus::InProgress,
+            TaskFilter::Done => task.status == TaskStatus::Done,
+            TaskFilter::NoDueDate => task.due_at.is_none(),
         }
     }
 }
@@ -822,6 +833,9 @@ A base de dados
             due_at: Some(now - Duration::hours(3)),
             effort: 2,
             manual_boost: 0,
+            external_source: None,
+            external_id: None,
+            external_url: None,
         };
         assert_eq!(task_farol(&base, now).0, Farol::Red);
 

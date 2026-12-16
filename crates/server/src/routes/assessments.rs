@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::auth::AuthUser;
 use crate::error::AppError;
 use crate::routes::{assessment_kind_to_str, row_to_assessment, row_to_subject};
+use crate::security::{validate_text_len, MAX_NAME_LEN, MAX_TEXT_BODY_LEN};
 use crate::state::AppState;
 
 fn validate_assessment_numbers(
@@ -96,6 +97,7 @@ pub async fn create_assessment(
             "O nome da avaliação não pode ficar vazio".to_string(),
         ));
     }
+    validate_text_len(&name, MAX_NAME_LEN, "O nome da avaliação")?;
     validate_assessment_numbers(payload.weight, payload.max_score, payload.score)?;
 
     let subject_exists =
@@ -129,6 +131,9 @@ pub async fn create_assessment(
         .notes
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    if let Some(n) = &notes {
+        validate_text_len(n, MAX_TEXT_BODY_LEN, "As observações da avaliação")?;
+    }
 
     let row = sqlx::query(
         r#"
@@ -244,6 +249,7 @@ pub async fn update_assessment(
                 "O nome da avaliação não pode ficar vazio".to_string(),
             ));
         }
+        validate_text_len(&trimmed, MAX_NAME_LEN, "O nome da avaliação")?;
         assessment.name = trimmed;
     }
     if let Some(kind) = payload.kind {
@@ -262,7 +268,11 @@ pub async fn update_assessment(
         assessment.due_date = due_date;
     }
     if let Some(notes) = payload.notes {
-        assessment.notes = notes.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let cleaned = notes.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        if let Some(n) = &cleaned {
+            validate_text_len(n, MAX_TEXT_BODY_LEN, "As observações da avaliação")?;
+        }
+        assessment.notes = cleaned;
     }
     if let Some(sort_order) = payload.sort_order {
         assessment.sort_order = sort_order;

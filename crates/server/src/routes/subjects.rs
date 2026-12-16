@@ -13,6 +13,9 @@ use uuid::Uuid;
 use crate::auth::AuthUser;
 use crate::error::AppError;
 use crate::routes::{assessment_kind_to_str, row_to_assessment, row_to_subject};
+use crate::security::{
+    sanitize_optional_hex_color, validate_text_len, MAX_CODE_LEN, MAX_NAME_LEN,
+};
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -107,6 +110,7 @@ pub async fn create_subject(
             "O nome da disciplina não pode ficar vazio".to_string(),
         ));
     }
+    validate_text_len(&name, MAX_NAME_LEN, "O nome da disciplina")?;
     validate_passing_grade(payload.passing_grade)?;
 
     let subject_id = Uuid::new_v4();
@@ -114,10 +118,10 @@ pub async fn create_subject(
         .code
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let color_hex = payload
-        .color_hex
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    if let Some(c) = &code {
+        validate_text_len(c, MAX_CODE_LEN, "O código da disciplina")?;
+    }
+    let color_hex = sanitize_optional_hex_color(payload.color_hex)?;
 
     let mut tx = state.db.begin().await?;
 
@@ -220,19 +224,22 @@ pub async fn update_subject(
                 "O nome da disciplina não pode ficar vazio".to_string(),
             ));
         }
+        validate_text_len(&trimmed, MAX_NAME_LEN, "O nome da disciplina")?;
         subject.name = trimmed;
     }
     if let Some(code) = payload.code {
-        subject.code = code.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let cleaned = code.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        if let Some(c) = &cleaned {
+            validate_text_len(c, MAX_CODE_LEN, "O código da disciplina")?;
+        }
+        subject.code = cleaned;
     }
     if let Some(passing_grade) = payload.passing_grade {
         validate_passing_grade(passing_grade)?;
         subject.passing_grade = passing_grade;
     }
     if let Some(color_hex) = payload.color_hex {
-        subject.color_hex = color_hex
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        subject.color_hex = sanitize_optional_hex_color(color_hex)?;
     }
 
     let updated_row = sqlx::query(

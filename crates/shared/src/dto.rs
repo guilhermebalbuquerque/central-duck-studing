@@ -137,6 +137,12 @@ pub struct CreateTaskRequest {
     pub due_at: Option<DateTime<Utc>>,
     pub effort: u8,
     pub manual_boost: i16,
+    #[serde(default)]
+    pub external_source: Option<String>,
+    #[serde(default)]
+    pub external_id: Option<String>,
+    #[serde(default)]
+    pub external_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -155,11 +161,15 @@ pub struct UpdateTaskRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BulkImportTasksRequest {
     pub items: Vec<CreateTaskRequest>,
+    #[serde(default)]
+    pub update_existing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BulkImportTasksResponse {
     pub created: Vec<Task>,
+    #[serde(default)]
+    pub updated: Vec<Task>,
     pub skipped_duplicates: usize,
 }
 
@@ -180,4 +190,55 @@ pub struct TodayDashboardResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ErrorResponse {
     pub error: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_and_import_dtos_remain_backwards_compatible_without_external_fields() {
+        let legacy_task_json = r#"{
+            "id": "00000000-0000-0000-0000-000000000001",
+            "subject_id": null,
+            "assessment_id": null,
+            "title": "Entrega 1",
+            "description": null,
+            "kind": "delivery",
+            "status": "todo",
+            "due_at": null,
+            "effort": 3,
+            "manual_boost": 0
+        }"#;
+        let task: Task = serde_json::from_str(legacy_task_json).expect("legacy task json");
+        assert_eq!(task.external_source, None);
+        assert_eq!(task.external_id, None);
+        assert_eq!(task.external_url, None);
+
+        let legacy_req_json = r#"{
+            "items": [{
+                "subject_id": null,
+                "assessment_id": null,
+                "title": "Entrega 1",
+                "description": null,
+                "kind": "delivery",
+                "status": "todo",
+                "due_at": null,
+                "effort": 3,
+                "manual_boost": 0
+            }]
+        }"#;
+        let req: BulkImportTasksRequest =
+            serde_json::from_str(legacy_req_json).expect("legacy bulk import req");
+        assert!(!req.update_existing);
+        assert_eq!(req.items[0].external_source, None);
+        assert_eq!(req.items[0].external_id, None);
+        assert_eq!(req.items[0].external_url, None);
+
+        let legacy_resp_json = r#"{ "created": [], "skipped_duplicates": 2 }"#;
+        let resp: BulkImportTasksResponse =
+            serde_json::from_str(legacy_resp_json).expect("legacy bulk import resp");
+        assert!(resp.updated.is_empty());
+        assert_eq!(resp.skipped_duplicates, 2);
+    }
 }

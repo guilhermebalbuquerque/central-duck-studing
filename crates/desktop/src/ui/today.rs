@@ -103,6 +103,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ))
         .size(12)
         .color(p.text_muted),
+        button(text("Sincronizar Moodle").size(12))
+            .padding([7, 12])
+            .style(theme::secondary_button)
+            .on_press(Message::OpenMoodleSyncPanel),
         button(text("Gerenciar tarefas").size(12))
             .padding([7, 12])
             .style(theme::secondary_button)
@@ -293,6 +297,14 @@ fn task_card<'a>(
     );
 
     let mut right_actions = Row::new().spacing(8).align_y(Alignment::Center);
+    if let Some(url) = &task.external_url {
+        right_actions = right_actions.push(
+            button(text("Moodle").size(12))
+                .padding([6, 10])
+                .style(theme::secondary_button)
+                .on_press(Message::OpenExternalUrl(url.clone())),
+        );
+    }
     if task.description.is_some() {
         let label = if expanded { "Ocultar" } else { "Instruções" };
         right_actions = right_actions.push(

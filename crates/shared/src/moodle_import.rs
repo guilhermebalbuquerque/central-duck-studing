@@ -875,7 +875,7 @@ fn split_moodle_subtitle(line: &str) -> Option<(Option<String>, Option<String>)>
     None
 }
 
-fn clean_moodle_title(raw: &str) -> String {
+pub fn clean_moodle_title(raw: &str) -> String {
     let mut s = raw.trim().to_string();
     for suffix in [
         " está marcada para esta data",
@@ -960,7 +960,13 @@ fn parse_time_only(line: &str) -> Option<NaiveTime> {
 }
 
 fn extract_time_token(s: &str) -> Option<(NaiveTime, bool)> {
-    let trimmed = s.trim();
+    let trimmed = s
+        .trim()
+        .trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ')'));
+    if trimmed.is_empty() {
+        return None;
+    }
+
     let lower = trimmed.to_lowercase();
     let (core, is_pm, is_am) = if let Some(c) = lower.strip_suffix(" pm") {
         (c.trim(), true, false)
@@ -974,8 +980,12 @@ fn extract_time_token(s: &str) -> Option<(NaiveTime, bool)> {
         (lower.as_str(), false, false)
     };
 
-    let (h_str, m_str) = core.split_once(':')?;
-    if !(1..=2).contains(&h_str.len()) || m_str.len() != 2 {
+    let (h_str, m_str) = core.split_once(':').or_else(|| core.split_once('h'))?;
+    if !(1..=2).contains(&h_str.len())
+        || m_str.len() != 2
+        || !h_str.bytes().all(|b| b.is_ascii_digit())
+        || !m_str.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     let mut hour: u32 = h_str.parse().ok()?;
@@ -1019,16 +1029,21 @@ fn parse_date_only(line: &str, reference_local: DateTime<FixedOffset>) -> Option
         return Some(reference_local.date_naive() - Duration::days(1));
     }
 
-    // Formato numérico: DD/MM/YYYY ou YYYY-MM-DD
-    if let Some(d) = parse_numeric_date(line.trim()) {
+    // Formato numérico: DD/MM/YYYY, DD/MM/YY, DD.MM.YYYY, DD-MM-YYYY ou YYYY-MM-DD
+    // (também aceita prefixo opcional de dia da semana, ex.: "qui, 17/12/2026")
+    let trimmed = line.trim();
+    if let Some(d) = parse_numeric_date(trimmed) {
+        return Some(d);
+    }
+    if let Some(d) = parse_weekday_prefixed_numeric_date(trimmed) {
         return Some(d);
     }
 
-    // Formato extenso PT-BR: "quinta-feira, 10 dezembro 2026" ou "10 de dez. de 2026" ou "10 dezembro"
+    // Formato extenso PT-BR / EN: "qui, 17 dez. 2026", "10 de dez. de 2026", "December 17, 2026", "10 dezembro"
     parse_pt_words_date(&norm, reference_local.date_naive())
 }
 
-fn parse_datetime_inline(
+pub fn parse_datetime_inline(
     line: &str,
     reference_local: DateTime<FixedOffset>,
 ) -> Option<DateTime<Utc>> {
@@ -1037,14 +1052,9 @@ fn parse_datetime_inline(
         return None;
     }
 
-    // Encontra o último token com ':' que seja um horário válido (ex: "23:59" ou "11:17 AM")
+    // Encontra o último token que seja um horário válido (ex: "23:59", "23h59", "11:17 PM")
     let (date_part, time) = split_trailing_time(trimmed)?;
-    let date_clean = date_part
-        .trim()
-        .trim_end_matches(|c: char| matches!(c, ',' | '-' | '|' | ' '))
-        .trim_end_matches(" as")
-        .trim_end_matches(" às")
-        .trim();
+    let date_clean = strip_trailing_time_connectors(date_part);
 
     if date_clean.is_empty() {
         return None;
@@ -1054,11 +1064,127 @@ fn parse_datetime_inline(
     Some(local_to_utc(day, time, reference_local.offset()))
 }
 
+/// Extrai data e hora de um fragmento textual já identificado como prazo/fechamento
+/// (ex.: frases de `.quizinfo`, linhas de `.activity-dates`, ou datas com sufixos como `(atrasado)` ou `.`).
+pub fn extract_datetime_from_fragment(
+    text: &str,
+    reference_local: DateTime<FixedOffset>,
+) -> Option<DateTime<Utc>> {
+    let cleaned = collapse_spaces(&sanitize_display_text(text));
+    if cleaned.is_empty() {
+        return None;
+    }
+
+    // Caminho rápido: o fragmento inteiro já é um datetime inline válido
+    if let Some(dt) = parse_datetime_inline(&cleaned, reference_local) {
+        return Some(dt);
+    }
+
+    let tokens: Vec<&str> = cleaned
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    let mut i = 0;
+    while i < tokens.len() {
+        // Verifica primeiro formato de 2 tokens ("11:59" + "PM" / "PM.")
+        let mut found_time: Option<(NaiveTime, usize)> = None;
+        if i + 1 < tokens.len() {
+            let next_clean = tokens[i + 1]
+                .trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ')'))
+                .to_lowercase();
+            if next_clean == "am" || next_clean == "pm" {
+                let combined = format!("{} {}", tokens[i], tokens[i + 1]);
+                if let Some((time, _)) = extract_time_token(&combined) {
+                    found_time = Some((time, i + 2));
+                }
+            }
+        }
+        if found_time.is_none() {
+            if let Some((time, _)) = extract_time_token(tokens[i]) {
+                found_time = Some((time, i + 1));
+            }
+        }
+
+        if let Some((time, next_i)) = found_time {
+            // Remove conectores imediatamente antes do horário ("às", "as", "at", "-", "|")
+            let mut end = i;
+            while end > 0 && is_time_connector_token(tokens[end - 1]) {
+                end -= 1;
+            }
+
+            // Testa janelas imediatamente anteriores (da maior para a menor, priorizando ano explícito)
+            let max_window = end.min(7);
+            for win_len in (1..=max_window).rev() {
+                let start = end - win_len;
+                let candidate = tokens[start..end].join(" ");
+                let trimmed_cand = candidate
+                    .trim_start_matches('(')
+                    .trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | '-' | '|' | ')'))
+                    .trim();
+
+                if let Some(day) = parse_date_only(trimmed_cand, reference_local) {
+                    return Some(local_to_utc(day, time, reference_local.offset()));
+                }
+
+                // Suporta rótulo colado à data sem espaço (ex.: "Vencimento:17/12/2026")
+                if let Some((before_colon, after_colon)) = trimmed_cand.split_once(':') {
+                    if !before_colon.is_empty()
+                        && before_colon.chars().any(char::is_alphabetic)
+                        && !after_colon.trim().is_empty()
+                    {
+                        if let Some(day) = parse_date_only(after_colon.trim(), reference_local) {
+                            return Some(local_to_utc(day, time, reference_local.offset()));
+                        }
+                    }
+                }
+            }
+
+            i = next_i;
+            continue;
+        }
+
+        i += 1;
+    }
+
+    None
+}
+
+fn is_time_connector_token(token: &str) -> bool {
+    let trimmed = token.trim_matches(|c: char| matches!(c, ',' | '-' | '|' | ';'));
+    if trimmed.is_empty() {
+        return true;
+    }
+    let norm = normalize_for_match(trimmed);
+    matches!(norm.as_str(), "as" | "at")
+}
+
+fn strip_trailing_time_connectors(s: &str) -> &str {
+    let mut cur = s.trim();
+    loop {
+        let trimmed = cur.trim_end_matches(|c: char| matches!(c, ',' | '-' | '|' | ' '));
+        let mut stripped = None;
+        if let Some((before, last)) = trimmed.rsplit_once(char::is_whitespace) {
+            let norm_last = normalize_for_match(last);
+            if matches!(norm_last.as_str(), "as" | "at") {
+                stripped = Some(before.trim_end());
+            }
+        }
+        if let Some(next) = stripped {
+            cur = next;
+            continue;
+        }
+        return trimmed;
+    }
+}
+
 fn split_trailing_time(s: &str) -> Option<(&str, NaiveTime)> {
-    // Tenta separar os últimos 2 tokens (para "11:17 PM") ou último token ("23:59")
+    // Tenta separar os últimos 2 tokens (para "11:17 PM" / "11:59 PM.") ou último token ("23:59" / "23h59.")
     let trimmed = s.trim();
     if let Some((before, last)) = trimmed.rsplit_once(|c: char| c.is_whitespace() || c == ',') {
-        let lower_last = last.to_lowercase();
+        let lower_last = last
+            .trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ')'))
+            .to_lowercase();
         if lower_last == "am" || lower_last == "pm" {
             if let Some((before2, hhmm)) =
                 before.trim_end().rsplit_once(|c: char| c.is_whitespace() || c == ',')
@@ -1076,49 +1202,159 @@ fn split_trailing_time(s: &str) -> Option<(&str, NaiveTime)> {
     None
 }
 
+fn expand_two_digit_year(two_digit: i32) -> i32 {
+    if two_digit >= 70 {
+        1900 + two_digit
+    } else {
+        2000 + two_digit
+    }
+}
+
+fn parse_year_token(token: &str) -> Option<i32> {
+    if !token.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match token.len() {
+        4 => {
+            let year: i32 = token.parse().ok()?;
+            (1900..=2199).contains(&year).then_some(year)
+        }
+        2 => {
+            let year: i32 = token.parse().ok()?;
+            Some(expand_two_digit_year(year))
+        }
+        _ => None,
+    }
+}
+
+fn is_weekday_token(token: &str) -> bool {
+    matches!(
+        token,
+        "segunda"
+            | "terca"
+            | "quarta"
+            | "quinta"
+            | "sexta"
+            | "sabado"
+            | "domingo"
+            | "feira"
+            | "seg"
+            | "ter"
+            | "qua"
+            | "qui"
+            | "sex"
+            | "sab"
+            | "dom"
+            | "monday"
+            | "tuesday"
+            | "wednesday"
+            | "thursday"
+            | "friday"
+            | "saturday"
+            | "sunday"
+            | "mon"
+            | "tue"
+            | "tues"
+            | "wed"
+            | "thu"
+            | "thur"
+            | "thurs"
+            | "fri"
+            | "sat"
+            | "sun"
+    )
+}
+
+fn parse_weekday_prefixed_numeric_date(s: &str) -> Option<NaiveDate> {
+    let parts: Vec<&str> = s
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|t| !t.is_empty())
+        .collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let last = *parts.last()?;
+    let day = parse_numeric_date(last)?;
+    let prefix_norm = normalize_for_match(&parts[..parts.len() - 1].join(" "));
+    if prefix_norm.is_empty() {
+        return None;
+    }
+    if prefix_norm.split_whitespace().all(is_weekday_token) {
+        Some(day)
+    } else {
+        None
+    }
+}
+
 fn parse_numeric_date(s: &str) -> Option<NaiveDate> {
-    if let Ok(d) = NaiveDate::parse_from_str(s, "%d/%m/%Y") {
-        return Some(d);
+    let trimmed = s.trim();
+    let sep = if trimmed.contains('/') {
+        '/'
+    } else if trimmed.contains('.') {
+        '.'
+    } else if trimmed.contains('-') {
+        '-'
+    } else {
+        return None;
+    };
+
+    let mut parts = trimmed.split(sep);
+    let p0 = parts.next()?;
+    let p1 = parts.next()?;
+    let p2 = parts.next()?;
+    if parts.next().is_some() {
+        return None;
     }
-    if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-        return Some(d);
+
+    if ![p0, p1, p2]
+        .iter()
+        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
     }
+
+    // ISO: YYYY-MM-DD
+    if sep == '-' && p0.len() == 4 && (1..=2).contains(&p1.len()) && (1..=2).contains(&p2.len()) {
+        let year = parse_year_token(p0)?;
+        let month: u32 = p1.parse().ok()?;
+        let day: u32 = p2.parse().ok()?;
+        return NaiveDate::from_ymd_opt(year, month, day);
+    }
+
+    // DD/MM/YYYY, DD/MM/YY, DD.MM.YYYY, DD.MM.YY, DD-MM-YYYY, DD-MM-YY
+    if (1..=2).contains(&p0.len()) && (1..=2).contains(&p1.len()) {
+        let day: u32 = p0.parse().ok()?;
+        let month: u32 = p1.parse().ok()?;
+        let year = parse_year_token(p2)?;
+        return NaiveDate::from_ymd_opt(year, month, day);
+    }
+
     None
 }
 
 fn parse_pt_words_date(norm: &str, reference_date: NaiveDate) -> Option<NaiveDate> {
     let tokens: Vec<&str> = norm
         .split_whitespace()
-        .filter(|t| {
-            !matches!(
-                *t,
-                "de" | "segunda"
-                    | "terca"
-                    | "quarta"
-                    | "quinta"
-                    | "sexta"
-                    | "sabado"
-                    | "domingo"
-                    | "feira"
-                    | "monday"
-                    | "tuesday"
-                    | "wednesday"
-                    | "thursday"
-                    | "friday"
-                    | "saturday"
-                    | "sunday"
-            )
-        })
+        .filter(|t| *t != "de" && !is_weekday_token(t))
         .collect();
 
     if tokens.len() < 2 || tokens.len() > 3 {
         return None;
     }
 
-    let day: u32 = tokens[0].parse().ok()?;
-    let month: u32 = parse_month_name(tokens[1])?;
+    // Suporta tanto "17 dez 2026" (PT-BR / EN-GB) quanto "december 17 2026" (EN-US)
+    let (day, month) = if let (Ok(d), Some(m)) =
+        (tokens[0].parse::<u32>(), parse_month_name(tokens[1]))
+    {
+        (d, m)
+    } else if let (Some(m), Ok(d)) = (parse_month_name(tokens[0]), tokens[1].parse::<u32>()) {
+        (d, m)
+    } else {
+        return None;
+    };
+
     let year: i32 = if tokens.len() == 3 {
-        tokens[2].parse().ok()?
+        parse_year_token(tokens[2])?
     } else {
         infer_year(reference_date, month, day)
     };
@@ -1234,7 +1470,7 @@ fn is_significant_subject_token(token: &str) -> bool {
     )
 }
 
-fn infer_task_kind(title: &str, hint: Option<&str>) -> TaskKind {
+pub fn infer_task_kind(title: &str, hint: Option<&str>) -> TaskKind {
     let combined = format!(
         "{} {}",
         normalize_for_match(title),
@@ -1259,7 +1495,7 @@ fn infer_task_kind(title: &str, hint: Option<&str>) -> TaskKind {
     }
 }
 
-fn default_effort_for_kind(kind: TaskKind) -> u8 {
+pub fn default_effort_for_kind(kind: TaskKind) -> u8 {
     match kind {
         TaskKind::Exam => 4,
         TaskKind::Project => 4,
@@ -1451,6 +1687,9 @@ Coloque no nome da imagem os títulos do prompt:
             due_at: None,
             effort: 4,
             manual_boost: 0,
+            external_source: None,
+            external_id: None,
+            external_url: None,
         }];
 
         let text = "\
@@ -1610,5 +1849,181 @@ Enviado para avaliação
         assert!(desc.lines().any(|l| l == "4. Prescritiva"));
         assert!(desc.contains("| Arquivo | O que tem | Chave para juntar |"));
         assert!(desc.contains("| orders_dataset | Status do pedido e datas | order_id, customer_id |"));
+    }
+
+    #[test]
+    fn parses_abbreviated_weekdays_en_us_and_two_digit_years() {
+        let reference = brt_ref(2026, 12, 15);
+        // 17/12/2026 23:59 BRT (-03:00) == 18/12/2026 02:59 UTC
+        let expected_dec17 = Some(Utc.with_ymd_and_hms(2026, 12, 18, 2, 59, 0).unwrap());
+
+        assert_eq!(
+            parse_datetime_inline("qui, 17 dez. 2026, 23:59", reference),
+            expected_dec17
+        );
+        assert_eq!(
+            parse_datetime_inline("Thu, 17 Dec 2026, 23:59", reference),
+            expected_dec17
+        );
+        assert_eq!(
+            parse_datetime_inline("December 17, 2026, 11:59 PM", reference),
+            expected_dec17
+        );
+        assert_eq!(
+            parse_datetime_inline("Thu, Dec 17, 2026, 11:59 PM.", reference),
+            expected_dec17
+        );
+        assert_eq!(
+            parse_datetime_inline("December 17, 26 at 11:59 PM", reference),
+            expected_dec17
+        );
+        assert_eq!(
+            parse_datetime_inline("qui, 17 dez 26, 23:59", reference),
+            expected_dec17
+        );
+        assert_eq!(
+            parse_datetime_inline("December 17, 23:59", reference),
+            expected_dec17
+        );
+
+        // Todos os dias abreviados PT-BR e EN
+        for weekday in [
+            "seg", "ter", "qua", "qui", "sex", "sáb.", "dom", "mon", "tue", "wed", "thu", "fri",
+            "sat", "sun",
+        ] {
+            let line = format!("{weekday}, 17 dez. 2026, 23:59");
+            assert_eq!(
+                parse_datetime_inline(&line, reference),
+                expected_dec17,
+                "falhou para dia abreviado: {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_numeric_date_variants_and_time_formats() {
+        let reference = brt_ref(2026, 12, 15);
+        let expected_dec17 = Some(Utc.with_ymd_and_hms(2026, 12, 18, 2, 59, 0).unwrap());
+
+        assert_eq!(
+            parse_datetime_inline("17/12/26 às 23h59", reference),
+            expected_dec17
+        );
+        assert_eq!(
+            parse_datetime_inline("17.12.2026 23:59", reference),
+            expected_dec17
+        );
+        assert_eq!(
+            parse_datetime_inline("17-12-2026, 23:59", reference),
+            expected_dec17
+        );
+        assert_eq!(
+            parse_datetime_inline("qui, 17/12/2026, 23:59", reference),
+            expected_dec17
+        );
+        assert_eq!(
+            parse_datetime_inline("2026-12-17 23:59", reference),
+            expected_dec17
+        );
+
+        // Pontuação final em tokens de horário e formato 23h59
+        let expected_2359 = NaiveTime::from_hms_opt(23, 59, 0).unwrap();
+        for token in [
+            "23:59.",
+            "23:59,",
+            "23:59;",
+            "23:59)",
+            "23h59",
+            "23h59.",
+            "11:59 PM.",
+            "11:59 PM)",
+        ] {
+            assert_eq!(
+                extract_time_token(token).map(|(t, _)| t),
+                Some(expected_2359),
+                "falhou para token de horário: {token}"
+            );
+        }
+
+        // Rejeita formatos inválidos / durações
+        for invalid in ["24h", "23h", "24:00", "23:60", "23h5", "abc:de", ""] {
+            assert_eq!(
+                extract_time_token(invalid),
+                None,
+                "não deveria aceitar token inválido: {invalid}"
+            );
+        }
+
+        // Garante que ano de 2 dígitos vira 2026 (nunca ano 0026)
+        assert_eq!(
+            parse_numeric_date("17/12/26"),
+            NaiveDate::from_ymd_opt(2026, 12, 17)
+        );
+        assert_eq!(
+            parse_numeric_date("17.12.2026"),
+            NaiveDate::from_ymd_opt(2026, 12, 17)
+        );
+        assert_eq!(
+            parse_numeric_date("17-12-2026"),
+            NaiveDate::from_ymd_opt(2026, 12, 17)
+        );
+        assert_eq!(parse_numeric_date("17/12/123"), None);
+    }
+
+    #[test]
+    fn extracts_datetime_from_prose_and_suffixed_fragments() {
+        let reference = brt_ref(2026, 12, 15);
+        let expected_dec17 = Some(Utc.with_ymd_and_hms(2026, 12, 18, 2, 59, 0).unwrap());
+        let expected_dec18 = Some(Utc.with_ymd_and_hms(2026, 12, 19, 2, 59, 0).unwrap());
+
+        assert_eq!(
+            extract_datetime_from_fragment(
+                "Este questionário será fechado em sexta-feira, 18 dez. 2026, 23:59.",
+                reference
+            ),
+            expected_dec18
+        );
+        assert_eq!(
+            extract_datetime_from_fragment("qui, 17 dez. 2026, 23:59 (atrasado)", reference),
+            expected_dec17
+        );
+        assert_eq!(
+            extract_datetime_from_fragment(
+                "Vencimento: 17/12/26 às 23h59 (atrasado).",
+                reference
+            ),
+            expected_dec17
+        );
+        assert_eq!(
+            extract_datetime_from_fragment(
+                "This quiz will close on December 17, 2026, 11:59 PM.",
+                reference
+            ),
+            expected_dec17
+        );
+        assert_eq!(
+            extract_datetime_from_fragment("Prazo:17.12.2026 23:59", reference),
+            expected_dec17
+        );
+        assert_eq!(
+            extract_datetime_from_fragment("Disponível até amanhã às 18h30.", reference),
+            Some(Utc.with_ymd_and_hms(2026, 12, 16, 21, 30, 0).unwrap())
+        );
+
+        // Fragmentos sem data+hora válidas devem retornar None com segurança
+        for non_date in [
+            "",
+            "Sem prazo definido.",
+            "Tempo limite: 01:30",
+            "Pontuação: 10/10",
+            "23:59",
+            "Aula 12 - 08/12/2026",
+        ] {
+            assert_eq!(
+                extract_datetime_from_fragment(non_date, reference),
+                None,
+                "não deveria extrair data de: {non_date}"
+            );
+        }
     }
 }

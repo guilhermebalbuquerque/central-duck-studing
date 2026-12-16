@@ -79,4 +79,10 @@ pub struct Task {
     pub due_at: Option<DateTime<Utc>>,
     pub effort: u8,
     pub manual_boost: i16,
+    #[serde(default)]
+    pub external_source: Option<String>,
+    #[serde(default)]
+    pub external_id: Option<String>,
+    #[serde(default)]
+    pub external_url: Option<String>,
 }

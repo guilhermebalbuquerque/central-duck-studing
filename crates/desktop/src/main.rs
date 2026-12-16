@@ -4,21 +4,22 @@
 )]
 
 mod api;
+mod moodle_sync;
 mod storage;
 mod ui;
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::Local;
+use chrono::{DateTime, Duration, Local, Utc};
 use iced::widget::{
     button, column, container, horizontal_space, image, row, text, text_editor, Space,
 };
 use iced::{Alignment, Element, Length, Size, Task, Theme};
 use shared::dto::{
-    AuthResponse, BulkImportTasksRequest, BulkImportTasksResponse, CreateAssessmentRequest,
-    CreateSemesterRequest, CreateSubjectRequest, CreateTaskRequest, LoginRequest, RegisterRequest,
-    SessionInfo, SubjectAssessmentsResponse, SubjectDashboardItem, TodayDashboardResponse,
-    UpdateTaskRequest, UserInfo,
+    AuthResponse, BulkImportTasksResponse, CreateAssessmentRequest, CreateSemesterRequest,
+    CreateSubjectRequest, CreateTaskRequest, LoginRequest, RegisterRequest, SessionInfo,
+    SubjectAssessmentsResponse, SubjectDashboardItem, TodayDashboardResponse, UpdateTaskRequest,
+    UserInfo,
 };
 use shared::grades::SubjectGradeSummary;
 use shared::models::{
@@ -30,6 +31,10 @@ use shared::moodle_import::{
 use uuid::Uuid;
 
 use crate::api::{ApiClient, ApiError};
+use crate::moodle_sync::parser::{
+    MoodleCompletionStatus, SyncItemState, SyncedMoodleItem, STALE_ACTIVITY_DAYS,
+};
+use crate::moodle_sync::{MoodleSyncOptions, MoodleSyncReport};
 use crate::ui::{
     format_datetime_br, parse_f64_pt, parse_optional_date, parse_optional_due_at, theme,
     AssessmentKindOption, EffortOption, ParentAssessmentOption, PresetOption, SubjectOption,
@@ -76,13 +81,35 @@ pub enum Tab {
     Sessions,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoodlePanelMode {
+    AutoSync,
+    PasteText,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoodleSyncKind {
+    FullSync,
+    VerifyPending,
+}
+
 #[derive(Debug, Clone)]
 pub struct MoodleImportDraft {
     pub selected: bool,
     pub parsed: ParsedMoodleTask,
     pub title_input: String,
     pub due_input: String,
+    pub original_due_input: String,
     pub subject_id: Option<Uuid>,
+    pub status: TaskStatus,
+    pub external_source: Option<String>,
+    pub external_id: Option<String>,
+    pub external_url: Option<String>,
+    pub update_summary: Option<String>,
+    pub completion_status: MoodleCompletionStatus,
+    pub completion_reason: Option<String>,
+    pub is_stale_past: bool,
+    pub is_from_auto_sync: bool,
 }
 
 pub struct App {
@@ -142,7 +169,15 @@ pub struct App {
     pub(crate) show_new_task_form: bool,
     pub(crate) show_moodle_import: bool,
 
-    // Moodle paste importer
+    // Moodle sync & paste importer
+    pub(crate) moodle_panel_mode: MoodlePanelMode,
+    pub(crate) moodle_url_input: String,
+    pub(crate) moodle_scan_courses: bool,
+    pub(crate) moodle_fetch_descriptions: bool,
+    pub(crate) moodle_include_old: bool,
+    pub(crate) moodle_hide_no_due: bool,
+    pub(crate) moodle_ephemeral_profile: bool,
+    pub(crate) moodle_syncing: bool,
     pub(crate) moodle_import_editor: text_editor::Content,
     pub(crate) moodle_import_preview: Vec<MoodleImportDraft>,
     pub(crate) moodle_import_feedback: Option<String>,
@@ -266,8 +301,25 @@ pub enum Message {
     DeleteTask(Uuid),
     TaskDeleted(Uuid, Result<(), ApiError>),
 
-    // Moodle paste importer
+    // Moodle sync & paste importer
+    OpenMoodleSyncPanel,
     ToggleMoodleImport,
+    SetMoodlePanelMode(MoodlePanelMode),
+    MoodleUrlChanged(String),
+    ToggleMoodleScanCourses(bool),
+    ToggleMoodleFetchDescriptions(bool),
+    ToggleMoodleIncludeOld(bool),
+    ToggleMoodleHideNoDue(bool),
+    ToggleMoodleEphemeralProfile(bool),
+    StartMoodleSync,
+    VerifyPendingMoodleTasks,
+    OpenAndVerifyPendingMoodleTasks,
+    MoodleSyncFinished(MoodleSyncKind, Result<MoodleSyncReport, String>),
+    DisconnectMoodle,
+    CompleteOldMoodleTasks,
+    SelectAllNewMoodleItems,
+    DeselectAllMoodleItems,
+    OpenExternalUrl(String),
     MoodleImportEditorAction(text_editor::Action),
     ParseMoodleImport,
     ClearMoodleImport,
@@ -306,6 +358,7 @@ impl App {
         let server_url = storage::initial_api_base_url();
         let device_name = storage::default_device_name();
         let theme_is_light = storage::load_theme_is_light();
+        let moodle_url = storage::load_moodle_base_url().unwrap_or_default();
 
         let mut app = Self {
             screen: Screen::Auth,
@@ -358,6 +411,14 @@ impl App {
             show_new_task_form: false,
             show_moodle_import: false,
 
+            moodle_panel_mode: MoodlePanelMode::AutoSync,
+            moodle_url_input: moodle_url,
+            moodle_scan_courses: true,
+            moodle_fetch_descriptions: true,
+            moodle_include_old: false,
+            moodle_hide_no_due: false,
+            moodle_ephemeral_profile: false,
+            moodle_syncing: false,
             moodle_import_editor: text_editor::Content::new(),
             moodle_import_preview: Vec::new(),
             moodle_import_feedback: None,
@@ -584,6 +645,140 @@ impl App {
 
         self.begin_requests(tasks.len(), "Atualizando avaliações...");
         Task::batch(tasks)
+    }
+
+    pub(crate) fn pending_moodle_counts(&self) -> (usize, usize) {
+        count_pending_moodle_tasks(self.today_dashboard.as_ref(), &self.tasks)
+    }
+
+    fn collect_known_subjects(&self) -> Vec<Subject> {
+        let mut seen_subjects = HashSet::new();
+        let mut all_subjects: Vec<Subject> = Vec::new();
+        for item in &self.subjects {
+            if seen_subjects.insert(item.subject.id) {
+                all_subjects.push(item.subject.clone());
+            }
+        }
+        if let Some(today) = &self.today_dashboard {
+            for item in &today.subjects {
+                if seen_subjects.insert(item.subject.id) {
+                    all_subjects.push(item.subject.clone());
+                }
+            }
+        }
+        all_subjects
+    }
+
+    fn fallback_unfiltered_tasks(&self) -> Vec<StudyTask> {
+        if let Some(today) = &self.today_dashboard {
+            today
+                .prioritized_tasks
+                .iter()
+                .map(|item| item.task.clone())
+                .collect()
+        } else {
+            self.tasks.clone()
+        }
+    }
+
+    fn infer_moodle_base_url_from_tasks(&self) -> Option<String> {
+        let tasks = self.fallback_unfiltered_tasks();
+        for task in tasks {
+            if task.external_source.as_deref() != Some("moodle") {
+                continue;
+            }
+            let Some(raw_url) = task.external_url.as_deref() else {
+                continue;
+            };
+            if let Ok(valid) = storage::validate_moodle_base_url(raw_url) {
+                return Some(valid);
+            }
+        }
+        None
+    }
+
+    fn launch_moodle_sync(&mut self, kind: MoodleSyncKind) -> Task<Message> {
+        if self.moodle_syncing || self.busy {
+            return Task::none();
+        }
+        self.error_message = None;
+        self.info_message = None;
+
+        if self.moodle_url_input.trim().is_empty() {
+            if let Some(inferred) = self.infer_moodle_base_url_from_tasks() {
+                self.moodle_url_input = inferred;
+            }
+        }
+
+        let normalized_url = match storage::validate_moodle_base_url(&self.moodle_url_input) {
+            Ok(u) => u,
+            Err(msg) => {
+                self.error_message = Some(msg);
+                return Task::none();
+            }
+        };
+        self.moodle_url_input = normalized_url.clone();
+
+        let all_subjects = self.collect_known_subjects();
+        let fallback_tasks = self.fallback_unfiltered_tasks();
+        let api_client = self.api.clone();
+        let options = MoodleSyncOptions {
+            moodle_base_url: normalized_url,
+            scan_courses: self.moodle_scan_courses,
+            fetch_new_descriptions: self.moodle_fetch_descriptions,
+            include_old_activities: self.moodle_include_old,
+            ephemeral_profile: self.moodle_ephemeral_profile,
+        };
+        let reference_local = Local::now().fixed_offset();
+
+        self.moodle_syncing = true;
+        let (feedback, busy_msg) = match kind {
+            MoodleSyncKind::FullSync => (
+                "Sincronizando com o Moodle... Se a sessão tiver expirado, uma janela segura do navegador será aberta para o Login Microsoft.",
+                "Sincronizando atividades do Moodle...",
+            ),
+            MoodleSyncKind::VerifyPending => (
+                "Verificando prazos e conclusão das tarefas pendentes no Moodle... Se a sessão tiver expirado, uma janela segura do navegador será aberta para o Login Microsoft.",
+                "Verificando pendentes no Moodle...",
+            ),
+        };
+        self.moodle_import_feedback = Some(feedback.to_string());
+        self.begin_requests(1, busy_msg);
+
+        Task::perform(
+            async move {
+                let existing_tasks = match api_client {
+                    Some(client) => match client.list_tasks(None, None).await {
+                        Ok(all) => all,
+                        Err(err) if err.is_unauthorized() => return Err(err.to_string()),
+                        Err(_) => fallback_tasks,
+                    },
+                    None => fallback_tasks,
+                };
+
+                match kind {
+                    MoodleSyncKind::FullSync => {
+                        moodle_sync::sync_moodle(
+                            options,
+                            reference_local,
+                            all_subjects,
+                            existing_tasks,
+                        )
+                        .await
+                    }
+                    MoodleSyncKind::VerifyPending => {
+                        moodle_sync::verify_pending_moodle_tasks(
+                            options,
+                            reference_local,
+                            all_subjects,
+                            existing_tasks,
+                        )
+                        .await
+                    }
+                }
+            },
+            move |res| Message::MoodleSyncFinished(kind, res),
+        )
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -1556,6 +1751,9 @@ impl App {
                     due_at,
                     effort: self.new_task_effort.0,
                     manual_boost: 0,
+                    external_source: None,
+                    external_id: None,
+                    external_url: None,
                 };
                 self.begin_requests(1, "Criando tarefa...");
                 Task::perform(
@@ -1666,13 +1864,247 @@ impl App {
                 }
             }
 
-            // Moodle paste importer
+            // Moodle sync & paste importer
+            Message::OpenMoodleSyncPanel => {
+                self.active_tab = Tab::Tasks;
+                self.show_moodle_import = true;
+                self.moodle_panel_mode = MoodlePanelMode::AutoSync;
+                self.show_new_task_form = false;
+                self.error_message = None;
+                if self.tasks.is_empty() {
+                    if let Some(client) = self.api.clone() {
+                        self.begin_requests(1, "Carregando tarefas...");
+                        return Task::perform(
+                            async move { client.list_tasks(None, None).await },
+                            Message::TasksLoaded,
+                        );
+                    }
+                }
+                Task::none()
+            }
             Message::ToggleMoodleImport => {
                 self.show_moodle_import = !self.show_moodle_import;
                 if self.show_moodle_import {
                     self.show_new_task_form = false;
                 }
                 self.error_message = None;
+                Task::none()
+            }
+            Message::SetMoodlePanelMode(mode) => {
+                self.moodle_panel_mode = mode;
+                self.error_message = None;
+                Task::none()
+            }
+            Message::MoodleUrlChanged(val) => {
+                self.moodle_url_input = val;
+                Task::none()
+            }
+            Message::ToggleMoodleScanCourses(v) => {
+                self.moodle_scan_courses = v;
+                Task::none()
+            }
+            Message::ToggleMoodleFetchDescriptions(v) => {
+                self.moodle_fetch_descriptions = v;
+                Task::none()
+            }
+            Message::ToggleMoodleIncludeOld(v) => {
+                self.moodle_include_old = v;
+                Task::none()
+            }
+            Message::ToggleMoodleHideNoDue(v) => {
+                self.moodle_hide_no_due = v;
+                if v {
+                    for d in &mut self.moodle_import_preview {
+                        if draft_has_no_due(d) {
+                            d.selected = false;
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::ToggleMoodleEphemeralProfile(v) => {
+                self.moodle_ephemeral_profile = v;
+                Task::none()
+            }
+            Message::StartMoodleSync => self.launch_moodle_sync(MoodleSyncKind::FullSync),
+            Message::VerifyPendingMoodleTasks => {
+                self.launch_moodle_sync(MoodleSyncKind::VerifyPending)
+            }
+            Message::OpenAndVerifyPendingMoodleTasks => {
+                self.active_tab = Tab::Tasks;
+                self.show_moodle_import = true;
+                self.moodle_panel_mode = MoodlePanelMode::AutoSync;
+                self.show_new_task_form = false;
+                self.launch_moodle_sync(MoodleSyncKind::VerifyPending)
+            }
+            Message::MoodleSyncFinished(kind, result) => {
+                self.moodle_syncing = false;
+                self.finish_request();
+                match result {
+                    Ok(report) => {
+                        self.moodle_url_input = report.normalized_base_url;
+                        let mode_label = if report.used_silent_session {
+                            "sessão silenciosa"
+                        } else {
+                            "login Microsoft concluído"
+                        };
+
+                        let hidden_note = if report.hidden_old_count > 0 {
+                            format!(", {} antigas (>14d) ocultadas", report.hidden_old_count)
+                        } else {
+                            String::new()
+                        };
+
+                        if report.items.is_empty() {
+                            self.moodle_import_preview.clear();
+                            self.moodle_import_feedback = Some(match kind {
+                                MoodleSyncKind::VerifyPending => format!(
+                                    "Verificação concluída ({mode_label}): nenhuma tarefa pendente do Moodle encontrada para verificar."
+                                ),
+                                MoodleSyncKind::FullSync => format!(
+                                    "Sincronização concluída ({mode_label}, {} cursos verificados{hidden_note}): nenhuma atividade recente/pendente encontrada.",
+                                    report.courses_scanned
+                                ),
+                            });
+                            return Task::none();
+                        }
+
+                        let mut drafts = build_import_drafts_from_report(report.items);
+                        if self.moodle_hide_no_due {
+                            for d in &mut drafts {
+                                if draft_has_no_due(d) {
+                                    d.selected = false;
+                                }
+                            }
+                        }
+                        let updated_count = drafts
+                            .iter()
+                            .filter(|d| d.update_summary.is_some())
+                            .count();
+                        self.moodle_import_preview = drafts;
+
+                        self.moodle_import_feedback = Some(match kind {
+                            MoodleSyncKind::VerifyPending => {
+                                if updated_count == 0 {
+                                    format!(
+                                        "Verificação concluída ({mode_label}, {} pendentes verificadas, {} páginas lidas): nenhuma alteração de prazo ou conclusão encontrada.",
+                                        report.existing_pending_checked,
+                                        report.details_fetched
+                                    )
+                                } else {
+                                    format!(
+                                        "Verificação concluída ({mode_label}, {} pendentes verificadas, {} páginas lidas): {} atualizações encontradas. Revise e confirme abaixo.",
+                                        report.existing_pending_checked,
+                                        report.details_fetched,
+                                        updated_count
+                                    )
+                                }
+                            }
+                            MoodleSyncKind::FullSync => format!(
+                                "Sincronização concluída ({mode_label}): {} no Painel, {} no calendário, {} nos {} cursos, {} páginas verificadas{hidden_note}.",
+                                report.timeline_found,
+                                report.calendar_events_found,
+                                report.course_activities_found,
+                                report.courses_scanned,
+                                report.details_fetched
+                            ),
+                        });
+                        Task::none()
+                    }
+                    Err(err) => {
+                        self.error_message = Some(err);
+                        self.moodle_import_feedback = None;
+                        Task::none()
+                    }
+                }
+            }
+            Message::DisconnectMoodle => {
+                self.error_message = None;
+                let cookie_res = storage::clear_moodle_cookies();
+                let profile_res = storage::clear_moodle_browser_profile();
+                match (cookie_res, profile_res) {
+                    (Ok(()), Ok(())) => {
+                        self.moodle_import_preview.clear();
+                        self.moodle_import_feedback = Some(
+                            "Sessão do Moodle e perfil local do navegador removidos com segurança."
+                                .to_string(),
+                        );
+                        self.info_message = Some("Moodle desconectado deste dispositivo.".to_string());
+                    }
+                    (Err(e), _) | (_, Err(e)) => {
+                        self.error_message = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            Message::CompleteOldMoodleTasks => {
+                if self.busy {
+                    return Task::none();
+                }
+                self.error_message = None;
+                self.info_message = None;
+
+                let cutoff = Utc::now() - Duration::days(STALE_ACTIVITY_DAYS);
+                let items: Vec<CreateTaskRequest> = self
+                    .tasks
+                    .iter()
+                    .filter(|t| {
+                        t.external_source.as_deref() == Some("moodle")
+                            && t.status != TaskStatus::Done
+                            && t.due_at.is_some_and(|dt| dt < cutoff)
+                    })
+                    .map(|t| CreateTaskRequest {
+                        subject_id: t.subject_id,
+                        assessment_id: t.assessment_id,
+                        title: t.title.clone(),
+                        description: t.description.clone(),
+                        kind: t.kind,
+                        status: TaskStatus::Done,
+                        due_at: t.due_at,
+                        effort: t.effort,
+                        manual_boost: t.manual_boost,
+                        external_source: t.external_source.clone(),
+                        external_id: t.external_id.clone(),
+                        external_url: t.external_url.clone(),
+                    })
+                    .collect();
+
+                if items.is_empty() {
+                    self.info_message =
+                        Some("Nenhuma tarefa antiga do Moodle pendente para concluir.".to_string());
+                    return Task::none();
+                }
+
+                let Some(client) = self.api.clone() else {
+                    return Task::none();
+                };
+                let count = items.len();
+                self.begin_requests(
+                    1,
+                    format!("Concluindo {count} tarefas antigas do Moodle em lotes..."),
+                );
+                Task::perform(
+                    async move { client.bulk_import_tasks_chunked(items, true).await },
+                    Message::MoodleImportCompleted,
+                )
+            }
+            Message::SelectAllNewMoodleItems => {
+                select_recommended_moodle_drafts(
+                    &mut self.moodle_import_preview,
+                    self.moodle_hide_no_due,
+                );
+                Task::none()
+            }
+            Message::DeselectAllMoodleItems => {
+                for d in &mut self.moodle_import_preview {
+                    d.selected = false;
+                }
+                Task::none()
+            }
+            Message::OpenExternalUrl(url) => {
+                if let Err(err) = storage::open_external_https_url(&url) {
+                    self.error_message = Some(err);
+                }
                 Task::none()
             }
             Message::MoodleImportEditorAction(action) => {
@@ -1701,26 +2133,14 @@ impl App {
                     return Task::none();
                 }
 
-                let mut seen_subjects = HashSet::new();
-                let mut all_subjects: Vec<Subject> = Vec::new();
-                for item in &self.subjects {
-                    if seen_subjects.insert(item.subject.id) {
-                        all_subjects.push(item.subject.clone());
-                    }
-                }
-                if let Some(today) = &self.today_dashboard {
-                    for item in &today.subjects {
-                        if seen_subjects.insert(item.subject.id) {
-                            all_subjects.push(item.subject.clone());
-                        }
-                    }
-                }
+                let all_subjects = self.collect_known_subjects();
+                let known_tasks = self.fallback_unfiltered_tasks();
 
                 let parsed = parse_moodle_text(
                     &raw,
                     Local::now().fixed_offset(),
                     &all_subjects,
-                    &self.tasks,
+                    &known_tasks,
                 );
 
                 if parsed.is_empty() {
@@ -1743,8 +2163,18 @@ impl App {
                             selected: is_new,
                             parsed: p,
                             title_input,
+                            original_due_input: due_input.clone(),
                             due_input,
                             subject_id,
+                            status: TaskStatus::Todo,
+                            external_source: None,
+                            external_id: None,
+                            external_url: None,
+                            update_summary: None,
+                            completion_status: MoodleCompletionStatus::Unknown,
+                            completion_reason: None,
+                            is_stale_past: false,
+                            is_from_auto_sync: false,
                         }
                     })
                     .collect();
@@ -1798,7 +2228,7 @@ impl App {
                         );
                         return Task::none();
                     }
-                    let due_at = match parse_optional_due_at(&d.due_input) {
+                    let due_at = match resolve_draft_due_at(d) {
                         Ok(dt) => dt,
                         Err(msg) => {
                             self.error_message = Some(format!("Tarefa \"{title}\": {msg}"));
@@ -1811,10 +2241,13 @@ impl App {
                         title,
                         description: d.parsed.description.clone(),
                         kind: d.parsed.kind,
-                        status: TaskStatus::Todo,
+                        status: d.status,
                         due_at,
                         effort: d.parsed.effort,
                         manual_boost: 0,
+                        external_source: d.external_source.clone(),
+                        external_id: d.external_id.clone(),
+                        external_url: d.external_url.clone(),
                     });
                 }
 
@@ -1827,10 +2260,21 @@ impl App {
                 let Some(client) = self.api.clone() else {
                     return Task::none();
                 };
-                let payload = BulkImportTasksRequest { items };
-                self.begin_requests(1, "Importando tarefas do Moodle...");
+                let update_existing = self
+                    .moodle_import_preview
+                    .iter()
+                    .any(|d| d.selected && (d.update_summary.is_some() || d.external_id.is_some()));
+                let total_items = items.len();
+                self.begin_requests(
+                    1,
+                    format!("Sincronizando {total_items} tarefas do Moodle em lotes..."),
+                );
                 Task::perform(
-                    async move { client.bulk_import_tasks(&payload).await },
+                    async move {
+                        client
+                            .bulk_import_tasks_chunked(items, update_existing)
+                            .await
+                    },
                     Message::MoodleImportCompleted,
                 )
             }
@@ -1839,7 +2283,8 @@ impl App {
                 match result {
                     Ok(res) => {
                         let created_count = res.created.len();
-                        for task in &res.created {
+                        let updated_count = res.updated.len();
+                        for task in res.created.iter().chain(res.updated.iter()) {
                             apply_task_update_locally(
                                 &mut self.tasks,
                                 &mut self.today_dashboard,
@@ -1847,32 +2292,47 @@ impl App {
                                 task,
                             );
                         }
+                        sort_tasks_by_due_date(&mut self.tasks);
                         self.moodle_import_editor = text_editor::Content::new();
                         self.moodle_import_preview.clear();
                         self.moodle_import_feedback = None;
                         self.show_moodle_import = false;
 
-                        let msg = match (created_count, res.skipped_duplicates) {
-                            (0, dup) if dup > 0 => format!(
-                                "Nenhuma tarefa nova: {dup} já estava(m) cadastrada(s)."
-                            ),
-                            (1, 0) => "1 tarefa importada do Moodle.".to_string(),
-                            (n, 0) => format!("{n} tarefas importadas do Moodle."),
-                            (1, dup) => {
-                                format!("1 tarefa importada ({dup} duplicada(s) ignorada(s)).")
-                            }
-                            (n, dup) => {
-                                format!("{n} tarefas importadas ({dup} duplicada(s) ignorada(s)).")
-                            }
+                        let mut summary_parts = Vec::new();
+                        if created_count == 1 {
+                            summary_parts.push("1 nova".to_string());
+                        } else if created_count > 1 {
+                            summary_parts.push(format!("{created_count} novas"));
+                        }
+                        if updated_count == 1 {
+                            summary_parts.push("1 atualizada".to_string());
+                        } else if updated_count > 1 {
+                            summary_parts.push(format!("{updated_count} atualizadas"));
+                        }
+                        if res.skipped_duplicates > 0 {
+                            summary_parts.push(format!("{} sem alteração", res.skipped_duplicates));
+                        }
+                        let msg = if summary_parts.is_empty() {
+                            "Sincronização com o Moodle concluída.".to_string()
+                        } else {
+                            format!("Moodle sincronizado: {}.", summary_parts.join(", "))
                         };
                         self.info_message = Some(msg);
 
                         if let Some(client) = self.api.clone() {
-                            self.begin_requests(1, "Atualizando painel...");
-                            Task::perform(
-                                async move { client.get_today().await },
-                                Message::TodayLoaded,
-                            )
+                            let status_filter = self.task_filter.to_api_status();
+                            let c_today = client.clone();
+                            self.begin_requests(2, "Atualizando painel e tarefas...");
+                            Task::batch([
+                                Task::perform(
+                                    async move { c_today.get_today().await },
+                                    Message::TodayLoaded,
+                                ),
+                                Task::perform(
+                                    async move { client.list_tasks(None, status_filter).await },
+                                    Message::TasksLoaded,
+                                ),
+                            ])
                         } else {
                             Task::none()
                         }
@@ -2343,22 +2803,13 @@ fn apply_grade_summary_locally(
     }
 }
 
-fn task_matches_filter(filter: TaskFilter, status: TaskStatus) -> bool {
-    match filter {
-        TaskFilter::All => true,
-        TaskFilter::Todo => status == TaskStatus::Todo,
-        TaskFilter::InProgress => status == TaskStatus::InProgress,
-        TaskFilter::Done => status == TaskStatus::Done,
-    }
-}
-
 fn apply_task_update_locally(
     tasks: &mut Vec<StudyTask>,
     today_dashboard: &mut Option<TodayDashboardResponse>,
     filter: TaskFilter,
     updated: &StudyTask,
 ) {
-    if task_matches_filter(filter, updated.status) {
+    if filter.matches_task(updated) {
         if let Some(existing) = tasks.iter_mut().find(|t| t.id == updated.id) {
             *existing = updated.clone();
         } else {
@@ -2388,9 +2839,138 @@ fn remove_task_locally(
     }
 }
 
+fn sort_tasks_by_due_date(tasks: &mut [StudyTask]) {
+    tasks.sort_by(|a, b| match (a.due_at, b.due_at) {
+        (Some(da), Some(db)) => da.cmp(&db).then_with(|| a.title.cmp(&b.title)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.title.cmp(&b.title),
+    });
+}
+
+fn count_pending_moodle_tasks(
+    today: Option<&TodayDashboardResponse>,
+    fallback_tasks: &[StudyTask],
+) -> (usize, usize) {
+    let mut pending_with_url = 0usize;
+    let mut missing_due = 0usize;
+
+    let mut visit = |task: &StudyTask| {
+        if task.external_source.as_deref() == Some("moodle")
+            && task.status != TaskStatus::Done
+            && task
+                .external_url
+                .as_deref()
+                .is_some_and(|u| !u.trim().is_empty())
+        {
+            pending_with_url += 1;
+            if task.due_at.is_none() {
+                missing_due += 1;
+            }
+        }
+    };
+
+    if let Some(dashboard) = today {
+        for item in &dashboard.prioritized_tasks {
+            visit(&item.task);
+        }
+    } else {
+        for task in fallback_tasks {
+            visit(task);
+        }
+    }
+
+    (pending_with_url, missing_due)
+}
+
+fn build_import_drafts_from_report(items: Vec<SyncedMoodleItem>) -> Vec<MoodleImportDraft> {
+    items
+        .into_iter()
+        .map(|item| {
+            let is_completed_in_moodle =
+                item.completion_status == MoodleCompletionStatus::Completed;
+            let (selected, dup_status, update_summary) = match item.state {
+                SyncItemState::New => (
+                    !is_completed_in_moodle && !item.is_stale_past,
+                    ImportDuplicateStatus::New,
+                    None,
+                ),
+                SyncItemState::Updated {
+                    existing_task_id,
+                    changes,
+                } => (
+                    true,
+                    ImportDuplicateStatus::Duplicate { existing_task_id },
+                    Some(changes.join(", ")),
+                ),
+                SyncItemState::Unchanged { existing_task_id } => (
+                    false,
+                    ImportDuplicateStatus::Duplicate { existing_task_id },
+                    None,
+                ),
+            };
+            let title_input = item.title.clone();
+            let due_input = item.due_at.map(format_datetime_br).unwrap_or_default();
+            let subject_id = item.matched_subject_id;
+            let parsed = ParsedMoodleTask {
+                title: item.title,
+                description: item.description,
+                kind: item.kind,
+                due_at: item.due_at,
+                effort: item.effort,
+                raw_course: item.raw_course,
+                matched_subject_id: subject_id,
+                duplicate_status: dup_status,
+            };
+            MoodleImportDraft {
+                selected,
+                parsed,
+                title_input,
+                original_due_input: due_input.clone(),
+                due_input,
+                subject_id,
+                status: item.status,
+                external_source: Some("moodle".to_string()),
+                external_id: Some(item.external_id),
+                external_url: item.external_url,
+                update_summary,
+                completion_status: item.completion_status,
+                completion_reason: item.completion_reason,
+                is_stale_past: item.is_stale_past,
+                is_from_auto_sync: true,
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn draft_has_no_due(draft: &MoodleImportDraft) -> bool {
+    draft.due_input.trim().is_empty() && draft.parsed.due_at.is_none()
+}
+
+fn select_recommended_moodle_drafts(drafts: &mut [MoodleImportDraft], hide_no_due: bool) {
+    for d in drafts {
+        if hide_no_due && draft_has_no_due(d) {
+            d.selected = false;
+            continue;
+        }
+        let is_update = d.update_summary.is_some();
+        let is_new_actionable = matches!(d.parsed.duplicate_status, ImportDuplicateStatus::New)
+            && d.completion_status != MoodleCompletionStatus::Completed
+            && !d.is_stale_past;
+        d.selected = is_update || is_new_actionable;
+    }
+}
+
+fn resolve_draft_due_at(draft: &MoodleImportDraft) -> Result<Option<DateTime<Utc>>, String> {
+    if draft.due_input.trim() == draft.original_due_input.trim() {
+        return Ok(draft.parsed.due_at);
+    }
+    parse_optional_due_at(&draft.due_input)
+}
+
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
+    use chrono::{TimeZone, Utc};
     use shared::dto::{SubjectDashboardItem, TodayDashboardResponse};
     use shared::grades::{GradeStatus, SubjectGradeSummary};
     use shared::models::{Subject, Task as StudyTask, TaskKind, TaskStatus};
@@ -2398,11 +2978,15 @@ mod tests {
     use std::collections::HashMap;
     use uuid::Uuid;
 
+    use crate::moodle_sync::parser::{
+        ActivityOrigin, MoodleCompletionStatus, SyncItemState, SyncedMoodleItem,
+    };
     use crate::ui::TaskFilter;
 
     use super::{
-        apply_grade_summary_locally, apply_task_update_locally, load_window_icon,
-        remove_task_locally,
+        apply_grade_summary_locally, apply_task_update_locally, build_import_drafts_from_report,
+        count_pending_moodle_tasks, load_window_icon, remove_task_locally, resolve_draft_due_at,
+        select_recommended_moodle_drafts, sort_tasks_by_due_date,
     };
 
     fn sample_summary(status: GradeStatus, avg: Option<f64>) -> SubjectGradeSummary {
@@ -2433,6 +3017,9 @@ mod tests {
             due_at: None,
             effort: 2,
             manual_boost: 0,
+            external_source: None,
+            external_id: None,
+            external_url: None,
         }
     }
 
@@ -2507,5 +3094,202 @@ mod tests {
         remove_task_locally(&mut tasks, &mut today, id);
         assert!(tasks.is_empty());
         assert!(today.as_ref().unwrap().prioritized_tasks.is_empty());
+    }
+
+    fn sample_synced_item(
+        external_id: &str,
+        due_at: Option<chrono::DateTime<Utc>>,
+        completion_status: MoodleCompletionStatus,
+        is_stale_past: bool,
+        state: SyncItemState,
+    ) -> SyncedMoodleItem {
+        let completed = completion_status == MoodleCompletionStatus::Completed;
+        SyncedMoodleItem {
+            external_id: external_id.to_string(),
+            external_url: Some(format!("https://moodle.exemplo.edu.br/mod/assign/view.php?id={external_id}")),
+            title: format!("Atividade {external_id}"),
+            description: None,
+            kind: TaskKind::Delivery,
+            status: if completed || is_stale_past {
+                TaskStatus::Done
+            } else {
+                TaskStatus::Todo
+            },
+            due_at,
+            effort: 3,
+            raw_course: Some("Algoritmos".to_string()),
+            matched_subject_id: None,
+            module_type: "assign".to_string(),
+            submitted_in_moodle: completed,
+            completion_status,
+            completion_reason: completed.then(|| "Enviado para avaliação".to_string()),
+            is_stale_past,
+            origin: ActivityOrigin::CoursePage,
+            state,
+        }
+    }
+
+    #[test]
+    fn build_import_drafts_and_recommended_selection_respect_completion_and_updates() {
+        let existing_id = Uuid::new_v4();
+        let unchanged_id = Uuid::new_v4();
+        let due_59 = Utc.with_ymd_and_hms(2026, 12, 20, 23, 59, 59).unwrap();
+
+        let items = vec![
+            sample_synced_item(
+                "1",
+                Some(due_59),
+                MoodleCompletionStatus::Pending,
+                false,
+                SyncItemState::New,
+            ),
+            sample_synced_item(
+                "2",
+                Some(due_59),
+                MoodleCompletionStatus::Completed,
+                false,
+                SyncItemState::New,
+            ),
+            sample_synced_item(
+                "3",
+                Some(due_59),
+                MoodleCompletionStatus::Completed,
+                false,
+                SyncItemState::Updated {
+                    existing_task_id: existing_id,
+                    changes: vec![
+                        "Prazo definido: 20/12/2026 20:59".to_string(),
+                        "Concluída no Moodle (marcar concluída)".to_string(),
+                    ],
+                },
+            ),
+            sample_synced_item(
+                "4",
+                Some(due_59),
+                MoodleCompletionStatus::Pending,
+                false,
+                SyncItemState::Unchanged {
+                    existing_task_id: unchanged_id,
+                },
+            ),
+        ];
+
+        let mut drafts = build_import_drafts_from_report(items);
+        assert_eq!(drafts.len(), 4);
+        assert!(drafts[0].selected);
+        assert_eq!(drafts[0].completion_status, MoodleCompletionStatus::Pending);
+        assert!(!drafts[1].selected);
+        assert_eq!(drafts[1].completion_status, MoodleCompletionStatus::Completed);
+        assert!(drafts[2].selected);
+        assert!(drafts[2].update_summary.as_deref().unwrap().contains("Concluída no Moodle"));
+        assert!(!drafts[3].selected);
+
+        // Desmarcar tudo e depois acionar selecao recomendada deve marcar apenas nova pendente e atualizada
+        for d in &mut drafts {
+            d.selected = false;
+        }
+        select_recommended_moodle_drafts(&mut drafts, false);
+        assert!(drafts[0].selected);
+        assert!(!drafts[1].selected);
+        assert!(drafts[2].selected);
+        assert!(!drafts[3].selected);
+
+        // Com filtro hide_no_due ativo, rascunhos sem prazo ficam desmarcados
+        let mut undated_drafts = build_import_drafts_from_report(vec![
+            sample_synced_item("20", None, MoodleCompletionStatus::Pending, false, SyncItemState::New),
+            sample_synced_item("21", Some(due_59), MoodleCompletionStatus::Pending, false, SyncItemState::New),
+        ]);
+        select_recommended_moodle_drafts(&mut undated_drafts, true);
+        assert!(!undated_drafts[0].selected);
+        assert!(undated_drafts[1].selected);
+
+        // TaskFilter::NoDueDate filtra apenas tarefas sem prazo
+        let no_due = sample_task(Uuid::new_v4(), TaskStatus::Todo);
+        let mut with_due = sample_task(Uuid::new_v4(), TaskStatus::Todo);
+        with_due.due_at = Some(due_59);
+        assert!(TaskFilter::NoDueDate.matches_task(&no_due));
+        assert!(!TaskFilter::NoDueDate.matches_task(&with_due));
+    }
+
+    #[test]
+    fn resolve_draft_due_at_preserves_original_seconds_unless_user_edits() {
+        let due_59 = Utc.with_ymd_and_hms(2026, 12, 20, 23, 59, 59).unwrap();
+        let items = vec![sample_synced_item(
+            "10",
+            Some(due_59),
+            MoodleCompletionStatus::Pending,
+            false,
+            SyncItemState::New,
+        )];
+        let mut draft = build_import_drafts_from_report(items).pop().unwrap();
+
+        // Sem edicao manual, mantem exatamente o timestamp original (com :59)
+        assert_eq!(resolve_draft_due_at(&draft).unwrap(), Some(due_59));
+
+        // Quando o usuario limpa o campo, vira None
+        draft.due_input.clear();
+        assert_eq!(resolve_draft_due_at(&draft).unwrap(), None);
+
+        // Quando o usuario edita manualmente, faz parse do novo valor
+        draft.due_input = "2026-12-25 18:00".to_string();
+        assert!(resolve_draft_due_at(&draft).unwrap().is_some());
+    }
+
+    #[test]
+    fn sort_tasks_by_due_date_orders_dated_tasks_before_undated() {
+        let t_later = Utc.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).unwrap();
+        let t_sooner = Utc.with_ymd_and_hms(2026, 12, 18, 12, 0, 0).unwrap();
+
+        let mut a = sample_task(Uuid::new_v4(), TaskStatus::Todo);
+        a.title = "Sem prazo".to_string();
+        let mut b = sample_task(Uuid::new_v4(), TaskStatus::Todo);
+        b.title = "Depois".to_string();
+        b.due_at = Some(t_later);
+        let mut c = sample_task(Uuid::new_v4(), TaskStatus::Todo);
+        c.title = "Antes".to_string();
+        c.due_at = Some(t_sooner);
+
+        let mut list = vec![a, b, c];
+        sort_tasks_by_due_date(&mut list);
+        assert_eq!(list[0].title, "Antes");
+        assert_eq!(list[1].title, "Depois");
+        assert_eq!(list[2].title, "Sem prazo");
+    }
+
+    #[test]
+    fn count_pending_moodle_tasks_uses_unfiltered_today_dashboard() {
+        let mut t1 = sample_task(Uuid::new_v4(), TaskStatus::Todo);
+        t1.external_source = Some("moodle".to_string());
+        t1.external_url = Some("https://moodle.exemplo.edu.br/mod/assign/view.php?id=1".to_string());
+        t1.due_at = None;
+
+        let mut t2 = sample_task(Uuid::new_v4(), TaskStatus::InProgress);
+        t2.external_source = Some("moodle".to_string());
+        t2.external_url = Some("https://moodle.exemplo.edu.br/mod/quiz/view.php?id=2".to_string());
+        t2.due_at = Some(Utc::now());
+
+        let mut t3 = sample_task(Uuid::new_v4(), TaskStatus::Done);
+        t3.external_source = Some("moodle".to_string());
+        t3.external_url = Some("https://moodle.exemplo.edu.br/mod/assign/view.php?id=3".to_string());
+
+        let today = TodayDashboardResponse {
+            generated_at: Utc::now(),
+            active_semester: None,
+            prioritized_tasks: vec![t1, t2, t3]
+                .into_iter()
+                .map(|task| PrioritizedTask {
+                    task,
+                    score: 10.0,
+                    bucket: PriorityBucket::Backlog,
+                    reasons: Vec::new(),
+                })
+                .collect(),
+            subjects: Vec::new(),
+        };
+
+        // Mesmo que a lista filtrada na aba Tarefas esteja vazia, usa o painel completo
+        let (pending_total, missing_due) = count_pending_moodle_tasks(Some(&today), &[]);
+        assert_eq!(pending_total, 2);
+        assert_eq!(missing_due, 1);
     }
 }

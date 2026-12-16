@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::error::AppError;
 use crate::security::{
     generate_session_token, hash_password, hash_session_token, normalize_email, validate_email,
-    validate_password, verify_password, MAX_PASSWORD_LEN,
+    validate_password, verify_dummy_password, verify_password, MAX_PASSWORD_LEN,
 };
 use crate::state::AppState;
 
@@ -81,19 +81,37 @@ impl FromRequestParts<AppState> for AuthUser {
     }
 }
 
-fn rate_limit_key(headers: &HeaderMap, email: &str) -> String {
-    let client_ip: String = headers
-        .get("x-forwarded-for")
+fn extract_client_ip(headers: &HeaderMap) -> String {
+    // Em provedores com proxy reverso (Render/Cloudflare), `cf-connecting-ip` / `true-client-ip`
+    // ou o ÚLTIMO hop de `x-forwarded-for` representa o IP real observado pelo proxy (e não o
+    // primeiro valor forjável enviado pelo cliente).
+    if let Some(trusted) = headers
+        .get("cf-connecting-ip")
+        .or_else(|| headers.get("true-client-ip"))
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
         .map(str::trim)
         .filter(|s| !s.is_empty())
+    {
+        return trusted.chars().take(64).collect();
+    }
+
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').map(str::trim).find(|s| !s.is_empty()))
         .unwrap_or("direct")
         .chars()
         .take(64)
-        .collect();
+        .collect()
+}
+
+fn rate_limit_keys(headers: &HeaderMap, email: &str) -> (String, String) {
+    let client_ip = extract_client_ip(headers);
     let normalized_email: String = normalize_email(email).chars().take(254).collect();
-    format!("{client_ip}:{normalized_email}")
+    (
+        format!("email:{normalized_email}"),
+        format!("ip:{client_ip}"),
+    )
 }
 
 fn sanitize_device_name(device_name: &str) -> String {
@@ -116,8 +134,10 @@ pub async fn register(
         ));
     }
 
-    let key = rate_limit_key(&headers, &payload.email);
-    state.auth_limiter.check_and_record(&key)?;
+    let (email_key, ip_key) = rate_limit_keys(&headers, &payload.email);
+    state
+        .auth_limiter
+        .check_and_record_many(&[&email_key, &ip_key])?;
 
     let email = validate_email(&payload.email)?;
     validate_password(&payload.password)?;
@@ -200,8 +220,10 @@ pub async fn login(
     Json(payload): Json<LoginRequest>,
 ) -> Result<Json<AuthResponse>, AppError> {
     let email = normalize_email(&payload.email);
-    let key = rate_limit_key(&headers, &email);
-    state.auth_limiter.check_and_record(&key)?;
+    let (email_key, ip_key) = rate_limit_keys(&headers, &email);
+    state
+        .auth_limiter
+        .check_and_record_many(&[&email_key, &ip_key])?;
 
     if payload.password.is_empty() || payload.password.len() > MAX_PASSWORD_LEN {
         return Err(AppError::Unauthorized(
@@ -221,6 +243,9 @@ pub async fn login(
     .await?;
 
     let Some(user_row) = row else {
+        // Equaliza o tempo de resposta com um hash Argon2id real para evitar enumeração de e-mail.
+        let password_plain = payload.password;
+        let _ = tokio::task::spawn_blocking(move || verify_dummy_password(&password_plain)).await;
         return Err(AppError::Unauthorized(
             "E-mail ou senha inválidos".to_string(),
         ));
@@ -351,4 +376,23 @@ pub async fn revoke_session(
     }
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn extract_client_ip_uses_last_forwarded_hop_or_trusted_header() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("1.2.3.4, 198.51.100.77"),
+        );
+        assert_eq!(extract_client_ip(&headers), "198.51.100.77");
+
+        headers.insert("cf-connecting-ip", HeaderValue::from_static("203.0.113.55"));
+        assert_eq!(extract_client_ip(&headers), "203.0.113.55");
+    }
 }

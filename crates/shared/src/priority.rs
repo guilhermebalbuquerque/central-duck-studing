@@ -198,6 +198,9 @@ mod tests {
             due_at,
             effort: 2,
             manual_boost: 0,
+            external_source: None,
+            external_id: None,
+            external_url: None,
         }
     }
 
